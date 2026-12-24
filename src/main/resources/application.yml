@@ -1,0 +1,22 @@
+spring:
+  application:
+    name: netlicensing-gateway
+  web:
+    error:
+      include-message: never
+      include-stacktrace: never
+      whitelabel:
+        enabled: false
+    resources:
+      add-mappings: false
+
+management:
+  endpoints:
+    access:
+      default: none
+    web:
+      exposure:
+        include: health
+  endpoint:
+    health:
+      access: read-only
