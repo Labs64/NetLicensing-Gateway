@@ -70,12 +70,13 @@ public class SourceRegistry {
                 require(name, "api-key", first(source.apiKey(), global == null ? null : global.apiKey())));
         final List<String> ignored = source.ignoredProducts() == null ? List.of() : source.ignoredProducts();
         return new SourceRuntime(mapping, source.secret(), account,
-                require(name, "product-number", source.productNumber()), products(name, source.products()),
+                require(name, "product-number", source.productNumber()), parseProducts(name, source.products()),
                 Collections.unmodifiableSet(new LinkedHashSet<>(ignored)),
                 Boolean.TRUE.equals(source.acceptTestEvents()));
     }
 
-    private static Map<String, String> products(final String name, final String value) {
+    /** Parses {@code id=template,id=template}. */
+    public static Map<String, String> parseProducts(final String name, final String value) {
         final Map<String, String> products = new LinkedHashMap<>();
         if (hasText(value)) {
             for (final String pair : value.split(",")) {
