@@ -20,3 +20,20 @@ management:
   endpoint:
     health:
       access: read-only
+
+gateway:
+  netlicensing:
+    base-url: ${NETLICENSING_BASE_URL:https://go.netlicensing.io/core/v2/rest}
+    api-key: ${NETLICENSING_API_KEY:}
+  mappings-dir: ${GATEWAY_MAPPINGS_DIR:}
+  sources:
+    fastspring:
+      secret: ${FASTSPRING_WEBHOOK_SECRET:}
+      product-number: ${FASTSPRING_PRODUCT_NUMBER:}
+      products: ${FASTSPRING_PRODUCTS:}
+      ignored-products: ${FASTSPRING_IGNORED_PRODUCTS:}
+      accept-test-events: ${FASTSPRING_ACCEPT_TEST_EVENTS:false}
+    example:
+      secret: ${EXAMPLE_TOKEN:}
+      product-number: ${EXAMPLE_PRODUCT_NUMBER:}
+      products: ${EXAMPLE_PRODUCTS:}

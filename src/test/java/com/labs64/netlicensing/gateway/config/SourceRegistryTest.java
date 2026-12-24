@@ -1,0 +1,76 @@
+package com.labs64.netlicensing.gateway.config;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import java.util.List;
+import java.util.Map;
+
+import org.junit.jupiter.api.Test;
+
+import com.labs64.netlicensing.gateway.licensing.Account;
+
+class SourceRegistryTest {
+
+    private static final String BUILTIN = "classpath*:mappings/builtin/*.yaml";
+
+    private static GatewayProperties properties(final String dir, final String apiKey,
+            final GatewayProperties.Source demo) {
+        return new GatewayProperties(new GatewayProperties.Netlicensing("http://nlic", apiKey), dir,
+                Map.of("demo", demo));
+    }
+
+    private static GatewayProperties.Source source(final String secret, final String productNumber) {
+        return new GatewayProperties.Source(secret, productNumber, "a=E1, b/c=E2", List.of("free"), false, null, null);
+    }
+
+    @Test
+    void sourceWithoutSecretIsDisabled() {
+        final SourceRegistry registry = new SourceRegistry(properties(null, "key", source("", "P1")), BUILTIN);
+
+        assertThat(registry.find("demo")).isEmpty();
+        assertThat(registry.find("nope")).isEmpty();
+    }
+
+    @Test
+    void enabledSourceUsesGlobalAccountAndParsesProducts() {
+        final SourceRuntime demo = new SourceRegistry(properties("", "key", source("s", "P1")), BUILTIN)
+                .find("demo").orElseThrow();
+
+        assertThat(demo.account()).isEqualTo(new Account("http://nlic", "key"));
+        assertThat(demo.products()).containsExactly(Map.entry("a", "E1"), Map.entry("b/c", "E2"));
+        assertThat(demo.ignoredProducts()).containsExactly("free");
+        assertThat(demo.config()).containsOnlyKeys("products", "productIds", "acceptTestEvents", "productNumber");
+    }
+
+    @Test
+    void enabledSourceWithoutProductNumberOrApiKeyStopsStartup() {
+        assertThatThrownBy(() -> new SourceRegistry(properties(null, "key", source("s", "")), BUILTIN))
+                .hasMessageContaining("product-number");
+        assertThatThrownBy(() -> new SourceRegistry(properties(null, "", source("s", "P1")), BUILTIN))
+                .hasMessageContaining("api-key");
+    }
+
+    @Test
+    void secretWithoutMappingStopsStartup() {
+        assertThatThrownBy(() -> new SourceRegistry(properties(null, "key", source("s", "P1")),
+                "classpath*:mappings/none/*.yaml")).hasMessageContaining("demo");
+    }
+
+    @Test
+    void malformedProductsStopStartup() {
+        final GatewayProperties.Source bad = new GatewayProperties.Source("s", "P1", "a", List.of(), false, null, null);
+
+        assertThatThrownBy(() -> new SourceRegistry(properties(null, "key", bad), BUILTIN))
+                .hasMessageContaining("products");
+    }
+
+    @Test
+    void externalDirOverridesBuiltin() {
+        final SourceRuntime demo = new SourceRegistry(
+                properties("src/test/resources/mappings/external", "key", source("s", "P1")), BUILTIN)
+                .find("demo").orElseThrow();
+
+        assertThat(demo.mapping().verify().header()).isEqualTo("X-External");
+    }
+}
