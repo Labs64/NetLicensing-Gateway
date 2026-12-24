@@ -1,0 +1,13 @@
+{
+  "request": {
+    "method": "POST",
+    "urlPathPattern": "/core/v2/rest/licensee"
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "Content-Type": "application/xml"
+    },
+    "body": "<netlicensing xmlns=\"http://netlicensing.labs64.com/schema/context\"><infos/><items><item type=\"Licensee\"><property name=\"number\">I001</property><property name=\"active\">true</property><property name=\"productNumber\">P001</property></item></items></netlicensing>"
+  }
+}

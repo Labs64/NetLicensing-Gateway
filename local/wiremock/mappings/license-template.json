@@ -1,0 +1,13 @@
+{
+  "request": {
+    "method": "GET",
+    "urlPathPattern": "/core/v2/rest/licensetemplate/.*"
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "Content-Type": "application/xml"
+    },
+    "body": "<netlicensing xmlns=\"http://netlicensing.labs64.com/schema/context\"><infos/><items><item type=\"LicenseTemplate\"><property name=\"number\">E001</property><property name=\"active\">true</property><property name=\"licenseType\">FEATURE</property><property name=\"productModuleNumber\">M001</property></item></items></netlicensing>"
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "request": {
+    "method": "GET",
+    "urlPathPattern": "/core/v2/rest/(licensee|license)/.*"
+  },
+  "response": {
+    "status": 400,
+    "headers": {
+      "Content-Type": "application/xml"
+    },
+    "body": "<netlicensing xmlns=\"http://netlicensing.labs64.com/schema/context\"><infos><info id=\"NotFoundException\" type=\"ERROR\">not found</info></infos></netlicensing>"
+  }
+}
