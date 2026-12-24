@@ -1,0 +1,174 @@
+package com.labs64.netlicensing.gateway.web;
+
+import static com.github.tomakehurst.wiremock.client.WireMock.anyUrl;
+import static com.github.tomakehurst.wiremock.client.WireMock.any;
+import static com.github.tomakehurst.wiremock.client.WireMock.anyRequestedFor;
+import static com.github.tomakehurst.wiremock.client.WireMock.get;
+import static com.github.tomakehurst.wiremock.client.WireMock.post;
+import static com.github.tomakehurst.wiremock.client.WireMock.urlPathMatching;
+import static org.assertj.core.api.Assertions.assertThat;
+
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.util.Base64;
+import java.util.Map;
+
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
+
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.api.extension.RegisterExtension;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
+import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+
+import com.github.tomakehurst.wiremock.junit5.WireMockExtension;
+import com.labs64.netlicensing.gateway.NlicStubs;
+
+@ExtendWith(OutputCaptureExtension.class)
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+class WebhookControllerTest {
+
+    @RegisterExtension
+    static final WireMockExtension NLIC = WireMockExtension.newInstance().build();
+
+    private static final String SECRET = "whsec-very-secret";
+    private static final String TOKEN = "tok-very-secret";
+    private static final String API_KEY = "apikey-very-secret";
+
+    @DynamicPropertySource
+    static void properties(final DynamicPropertyRegistry registry) {
+        registry.add("gateway.netlicensing.base-url", () -> NLIC.baseUrl() + "/core/v2/rest");
+        registry.add("gateway.netlicensing.api-key", () -> API_KEY);
+        registry.add("gateway.mappings-dir", () -> "src/test/resources/mappings/web");
+        registry.add("gateway.sources.test-batch.secret", () -> SECRET);
+        registry.add("gateway.sources.test-batch.product-number", () -> "P1");
+        registry.add("gateway.sources.test-batch.products", () -> "a=E1");
+        registry.add("gateway.sources.test-single.secret", () -> TOKEN);
+        registry.add("gateway.sources.test-single.product-number", () -> "P1");
+        registry.add("gateway.sources.test-single.products", () -> "a=E1");
+    }
+
+    @LocalServerPort
+    private int port;
+
+    @BeforeEach
+    void netLicensing() {
+        NLIC.stubFor(get(urlPathMatching(".*/(licensee|license)/.*"))
+                .willReturn(NlicStubs.error(400, "NotFoundException", "none")));
+        NLIC.stubFor(get(urlPathMatching(".*/licensetemplate/.*")).willReturn(NlicStubs.item("LicenseTemplate",
+                Map.of("number", "E1", "active", "true", "licenseType", "FEATURE", "productModuleNumber", "M1"))));
+        NLIC.stubFor(post(urlPathMatching(".*/licensee")).willReturn(NlicStubs.item("Licensee",
+                Map.of("number", "acc1", "active", "true", "productNumber", "P1"))));
+        NLIC.stubFor(post(urlPathMatching(".*/license")).willReturn(NlicStubs.item("License",
+                Map.of("number", "o1", "active", "true", "licenseeNumber", "acc1", "licenseTemplateNumber", "E1"))));
+    }
+
+    private static String event(final String id, final String product) {
+        return "{\"id\":\"" + id + "\",\"type\":\"buy\",\"acc\":\"acc1\",\"order\":\"o-" + id + "\",\"p\":\""
+                + product + "\",\"mail\":\"jane@x.test\",\"name\":\"Jane Buyer\"}";
+    }
+
+    private static String batch(final String... events) {
+        return "{\"events\":[" + String.join(",", events) + "]}";
+    }
+
+    private static String sign(final String body) throws Exception {
+        final Mac mac = Mac.getInstance("HmacSHA256");
+        mac.init(new SecretKeySpec(SECRET.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
+        return Base64.getEncoder().encodeToString(mac.doFinal(body.getBytes(StandardCharsets.UTF_8)));
+    }
+
+    private HttpResponse<String> send(final String source, final String header, final String value, final String body)
+            throws Exception {
+        try (HttpClient client = HttpClient.newHttpClient()) {
+            return client.send(HttpRequest.newBuilder(URI.create("http://localhost:" + port + "/webhooks/" + source))
+                    .header(header, value).header("Content-Type", "application/x-www-form-urlencoded")
+                    .POST(HttpRequest.BodyPublishers.ofString(body)).build(), HttpResponse.BodyHandlers.ofString());
+        }
+    }
+
+    private HttpResponse<String> sendBatch(final String body) throws Exception {
+        return send("test-batch", "X-Sig", sign(body), body);
+    }
+
+    @Test
+    void unknownSourceIs404() throws Exception {
+        assertThat(send("nope", "X-Sig", "x", "{}").statusCode()).isEqualTo(404);
+    }
+
+    @Test
+    void oversizedBodyIs413() throws Exception {
+        assertThat(send("test-batch", "X-Sig", "x", "a".repeat(1_048_577)).statusCode()).isEqualTo(413);
+    }
+
+    @Test
+    void unverifiedBodyIsNeverParsed() throws Exception {
+        assertThat(send("test-batch", "X-Sig", "bad", "not json").statusCode()).isEqualTo(401);
+        NLIC.verify(0, anyRequestedFor(anyUrl()));
+    }
+
+    @Test
+    void verifiedButUnparseableIs400() throws Exception {
+        assertThat(sendBatch("not json").statusCode()).isEqualTo(400);
+    }
+
+    @Test
+    void allProcessedIs200WithEmptyBody() throws Exception {
+        final HttpResponse<String> response = sendBatch(batch(event("e1", "a")));
+
+        assertThat(response.statusCode()).isEqualTo(200);
+        assertThat(response.body()).isEmpty();
+    }
+
+    @Test
+    void oneFailureDoesNotStopOthers() throws Exception {
+        final HttpResponse<String> response = sendBatch(batch(event("e1", "zzz"), event("e2", "a"),
+                "{\"id\":\"e3\",\"type\":\"other\"}", "{\"id\":\"e4\",\"type\":\"buy\",\"test\":true}"));
+
+        assertThat(response.statusCode()).isEqualTo(202);
+        assertThat(response.body()).isEqualTo("e2\ne3\ne4");
+    }
+
+    @Test
+    void allFailedIs500() throws Exception {
+        assertThat(sendBatch(batch(event("e1", "zzz"))).statusCode()).isEqualTo(500);
+    }
+
+    @Test
+    void emptyBatchIs200() throws Exception {
+        assertThat(sendBatch(batch()).statusCode()).isEqualTo(200);
+    }
+
+    @Test
+    void allOrNothingSourceAnswers200Or500() throws Exception {
+        assertThat(send("test-single", "X-Token", TOKEN, "id=e1&type=buy&acc=acc1&order=o1&p=a").statusCode())
+                .isEqualTo(200);
+        assertThat(send("test-single", "X-Token", TOKEN, "id=e1&type=buy&acc=acc1&order=o1&p=zzz").statusCode())
+                .isEqualTo(500);
+        assertThat(send("test-single", "X-Token", "wrong", "id=e1").statusCode()).isEqualTo(401);
+    }
+
+    @Test
+    void secretsAndBuyerDataNeverLeak(final CapturedOutput output) throws Exception {
+        final String body = batch(event("e1", "a"), event("e2", "zzz"));
+        final StringBuilder seen = new StringBuilder(sendBatch(body).body());
+        for (final int status : new int[] { 400, 500 }) {
+            NLIC.stubFor(any(anyUrl()).willReturn(
+                    NlicStubs.error(status, "IllegalArgumentException", "jane@x.test Jane Buyer " + API_KEY)));
+            seen.append(sendBatch(body).body());
+        }
+        seen.append(send("test-batch", "X-Sig", "forged-signature", body).body());
+
+        assertThat(seen.append(output.getAll()).toString()).contains("IllegalArgumentException").doesNotContain(
+                SECRET, TOKEN, API_KEY, sign(body), "forged-signature", "jane@x.test", "Jane Buyer");
+    }
+}

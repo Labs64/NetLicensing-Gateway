@@ -1,0 +1,8 @@
+source: test-batch
+verify: { type: hmac-sha256, header: X-Sig, encoding: base64 }
+events: { each: body.events, id: event.id, type: event.type, skip: "has(event.test)" }
+ack: processed-ids
+on:
+  buy:
+    - licensee.ensure: { number: event.acc, alias: event.mail, properties: { buyer: event.name } }
+    - license.create: { licensee: event.acc, number: event.order, product: event.p }
