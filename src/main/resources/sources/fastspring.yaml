@@ -1,0 +1,91 @@
+# FastSpring webhooks. Turn "webhook expansion" ON in FastSpring: account, order and subscription must be objects.
+source: fastspring
+verify: { type: hmac-sha256, header: X-FS-Signature, encoding: base64 }
+input: json
+events:
+  each: body.events
+  id: event.id
+  type: event.type
+  skip: "!event.live && !config.acceptTestEvents"
+ack: processed-ids
+on:
+
+  # First purchase: the FastSpring account is the licensee, one license per unit bought.
+  order.completed:
+    - licensee.ensure:
+        number: event.data.account.id
+        alias: >-
+          has(event.data.account.contact) && has(event.data.account.contact.email)
+          ? event.data.account.contact.email
+          : (has(event.data.customer) && has(event.data.customer.email) ? event.data.customer.email : "")
+    - forEach: event.data.items
+      as: item
+      do:
+        - license.create:
+            licensee: event.data.account.id
+            number: event.data.id + "-" + item.product
+            product: item.product
+            quantity: item.quantity
+          when: '!(has(item.subscription) && item.subscription.state == "trial")'
+        - licensee.read: { number: event.data.account.id, as: lic }
+          when: >-
+            has(item.subscription) && item.subscription.state != "trial" && has(item.subscription.sequence)
+        - licensee.setProperty:
+            number: event.data.account.id
+            name: '"fsSeq_" + item.subscription.id'
+            value: item.subscription.sequence
+          when: >-
+            has(item.subscription) && item.subscription.state != "trial" && has(item.subscription.sequence)
+            && item.subscription.sequence >
+            (("fsSeq_" + item.subscription.id) in lic ? int(lic["fsSeq_" + item.subscription.id]) : 0)
+
+  # Renewal: only a billing period that has not been licensed yet.
+  subscription.charge.completed:
+    - licensee.read: { number: event.data.account.id, as: lic }
+      when: event.data.status == "successful"
+    - forEach: >-
+        event.data.order.items.exists(i, has(i.subscription)
+        && (type(i.subscription) == type("") ? i.subscription == event.data.subscription.id
+        : i.subscription.id == event.data.subscription.id))
+        ? event.data.order.items.filter(i, has(i.subscription)
+        && (type(i.subscription) == type("") ? i.subscription == event.data.subscription.id
+        : i.subscription.id == event.data.subscription.id))
+        : [{"product": event.data.subscription.product}]
+      as: item
+      when: &newPeriod >-
+        event.data.status == "successful" && event.data.sequence >
+        (("fsSeq_" + event.data.subscription.id) in lic ? int(lic["fsSeq_" + event.data.subscription.id]) : 0)
+      do:
+        - license.create:
+            licensee: event.data.account.id
+            number: event.data.order.id + "-" + item.product
+            product: item.product
+            quantity: event.data.subscription.quantity
+    - licensee.setProperty:
+        number: event.data.account.id
+        name: '"fsSeq_" + event.data.subscription.id'
+        value: event.data.sequence
+      when: *newPeriod
+
+  # Refund: deactivate as many units as were returned.
+  return.created:
+    - forEach: event.data.items
+      as: item
+      do:
+        - license.deactivate:
+            number: event.data.original.id + "-" + item.product
+            product: item.product
+            units: item.quantity
+            reason: event.data["return"]
+
+  # Chargeback names only the order: deactivate every unit of every mapped product in it.
+  chargeback.created:
+    - forEach: config.productIds
+      as: p
+      requireMatch: true
+      do:
+        - license.deactivate:
+            number: event.data.order + "-" + p
+            units: all
+            reason: event.data.order
+            onMissing: skip
