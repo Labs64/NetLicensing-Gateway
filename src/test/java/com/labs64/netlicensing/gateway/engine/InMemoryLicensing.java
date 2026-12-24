@@ -32,6 +32,8 @@ public class InMemoryLicensing implements Licensing {
     public final Map<String, Map<String, String>> licensees = new LinkedHashMap<>();
     public final Map<String, Stored> licenses = new LinkedHashMap<>();
     public final List<String> timeVolumeTemplates = new java.util.ArrayList<>();
+    public Runnable beforeDeactivate = () -> {
+    };
 
     public TreeSet<String> activeLicenses() {
         final TreeSet<String> numbers = new TreeSet<>();
@@ -86,6 +88,7 @@ public class InMemoryLicensing implements Licensing {
 
     @Override
     public void deactivateLicense(final Account account, final String number, final String reason) {
+        beforeDeactivate.run();
         licenses.get(number).active = false;
         licenses.get(number).deactivatedBy = reason;
     }

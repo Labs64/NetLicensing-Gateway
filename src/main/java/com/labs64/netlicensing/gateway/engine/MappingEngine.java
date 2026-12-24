@@ -10,6 +10,9 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.locks.Lock;
+import java.util.concurrent.locks.ReentrantLock;
+import java.util.stream.Stream;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -36,6 +39,12 @@ public class MappingEngine {
     private static final int MAX_UNITS = 1000;
 
     private final JsonMapper json = JsonMapper.builder().build();
+
+    /**
+     * Picking the units to deactivate is read-then-write, so two refunds of one order must not run at once. This only
+     * covers one instance of the gateway.
+     */
+    private final Lock[] deactivationLocks = Stream.generate(ReentrantLock::new).limit(64).toArray(Lock[]::new);
 
     public void process(final SourceRuntime source, final Event event, final Licensing licensing) {
         final String name = source.mapping().source();
@@ -170,6 +179,18 @@ public class MappingEngine {
                 return;
             }
             final String number = text(step.number(), variables);
+            final Lock lock = deactivationLocks[Math.floorMod((account.apiKey() + '/' + number).hashCode(),
+                    deactivationLocks.length)];
+            lock.lock();
+            try {
+                deactivate(step, number, variables);
+            } finally {
+                lock.unlock();
+            }
+        }
+
+        private void deactivate(final Step.DeactivateLicense step, final String number,
+                final Map<String, Object> variables) {
             final String reason = step.reason() == null ? null : text(step.reason(), variables);
             if (step.units() == null) {
                 final LicenseState license = licensing.findLicense(account, number).orElse(null);

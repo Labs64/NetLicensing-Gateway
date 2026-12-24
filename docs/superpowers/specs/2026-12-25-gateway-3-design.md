@@ -109,6 +109,7 @@ Expressions can read the event, the source's non-secret configuration and values
 - Deactivating part of a quantity tags each deactivated license with the return id, so a repeated or replayed return does not deactivate further units.
 - Time-volume templates get `startDate=now`.
 - The engine stores nothing; retries are the source's job.
+- Deactivations of one order are serialized inside the process, so run a single instance.
 
 ### FastSpring mapping
 

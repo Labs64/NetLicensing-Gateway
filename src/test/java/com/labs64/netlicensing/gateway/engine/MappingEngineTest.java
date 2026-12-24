@@ -160,6 +160,28 @@ class MappingEngineTest {
     }
 
     @Test
+    void concurrentReturnsEachTakeTheirOwnUnit() throws Exception {
+        buy(3);
+        // hold every deactivation back long enough for the other refund to read the same state
+        nlic.beforeDeactivate = () -> {
+            try {
+                Thread.sleep(100);
+            } catch (final InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        };
+
+        try (var threads = java.util.concurrent.Executors.newFixedThreadPool(2)) {
+            final var first = threads.submit(() -> refund(1, "r1"));
+            final var second = threads.submit(() -> refund(1, "r2"));
+            first.get();
+            second.get();
+        }
+
+        assertThat(nlic.activeLicenses()).containsExactly("o1-a-1");
+    }
+
+    @Test
     void returnBeforeAllUnitsExistFails() {
         buy(1);
 
