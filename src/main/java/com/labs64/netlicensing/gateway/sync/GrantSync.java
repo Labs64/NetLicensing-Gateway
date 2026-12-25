@@ -2,6 +2,7 @@ package com.labs64.netlicensing.gateway.sync;
 
 import static com.labs64.netlicensing.gateway.support.SafeLog.mask;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -39,6 +40,8 @@ public class GrantSync {
     private static final int FAILURES_NEEDING_ATTENTION = 5;
     /** How many licenses to create or deactivate before others get their turn. */
     private static final int LICENSES_AT_ONCE = 25;
+    /** Much longer than NetLicensing may go on with a call that got no answer. */
+    private static final Duration CREATING = Duration.ofHours(1);
 
     /** Takes an exception of the hook past everything that would count it as a failed sync. */
     private static final class HookFailedException extends RuntimeException {
@@ -136,13 +139,13 @@ public class GrantSync {
     private boolean syncGrant(final Grant grant, final Instant now) {
         final String key = problemKey(grant.source(), grant.number());
         return attempt(grant.source(), grant.number(), () -> {
-            if (!bringInLine(grant)) {
+            if (!bringInLine(grant, now)) {
                 ledger.syncPaused(grant, now);
                 return;
             }
             // first, as nobody would do it once the grant is no longer due
             ledger.resolve(key);
-            ledger.synced(grant);
+            ledger.synced(grant, now);
         }, reason -> {
             final int attempts = grant.attempts() + 1;
             ledger.syncFailed(grant, reason, now.plus(Backoff.delay(attempts)));
@@ -210,7 +213,7 @@ public class GrantSync {
      *
      * @return false if there is more to do than at once
      */
-    private boolean bringInLine(final Grant grant) {
+    private boolean bringInLine(final Grant grant, final Instant now) {
         final Account account = account(grant.source());
         Map<String, String> properties = null;
         int licenses = 0;
@@ -232,7 +235,7 @@ public class GrantSync {
                         customer(grant).ifPresent(customer -> licensees.sync(account, customer));
                         properties = licenseProperties(account, grant);
                     }
-                    create(account, grant, create.n(), properties);
+                    create(account, grant, create.n(), properties, now);
                 }
                 case SyncPlan.Action.Deactivate deactivate -> deactivate(account, grant, deactivate.n());
             }
@@ -263,14 +266,17 @@ public class GrantSync {
     private Map<String, String> licenseProperties(final Account account, final Grant grant) {
         final Map<String, String> properties = new LinkedHashMap<>(grant.properties());
         if (netLicensing().isTimeVolume(account, grant.template())) {
-            properties.put("startDate", "now");
+            properties.putIfAbsent("startDate", "now");
         }
         return properties;
     }
 
-    private void create(final Account account, final Grant grant, final int n, final Map<String, String> properties) {
+    private void create(final Account account, final Grant grant, final int n, final Map<String, String> properties,
+            final Instant now) {
         final String number = grant.license(n);
-        final CreateResult result = netLicensing().createLicense(account, grant.customer(), grant.template(), number,
+        final Licensing connected = netLicensing();
+        ledger.unitCreating(grant, now.plus(CREATING));
+        final CreateResult result = connected.createLicense(account, grant.customer(), grant.template(), number,
                 new LinkedHashMap<>(properties));
         if (result == CreateResult.CREATED) {
             ledger.unitCreated(grant, n);
@@ -299,8 +305,9 @@ public class GrantSync {
 
     /**
      * If the last sync stopped between creating a license and recording it, and a refund came in since, that license is
-     * no longer part of the plan and would stay active. Units are created from the lowest number, so it can only be the
-     * first one not recorded.
+     * no longer part of the plan and would stay active. The same if NetLicensing creates it after the call was given
+     * up; then a later sync finds it, see {@link Ledger#unitCreating}. Units are created from the lowest number, so it
+     * can only be the first one not recorded.
      */
     private boolean foundUnrecorded(final Account account, final Grant grant) {
         final Map<Integer, UnitState> units = ledger.units(grant);

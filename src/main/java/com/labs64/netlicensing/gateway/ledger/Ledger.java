@@ -5,6 +5,7 @@ import static com.labs64.netlicensing.gateway.support.SafeLog.mask;
 
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.temporal.ChronoUnit;
@@ -55,6 +56,8 @@ public class Ledger implements LedgerWriter {
                                      WHERE r.source = g.source AND r.grant_number = g.number), 0)) END
             FROM license_grant g WHERE g.id = :id
             """;
+    /** The pause between two looks for a license that may still appear. */
+    private static final Duration LOOK_AGAIN = Duration.ofMinutes(5);
 
     private final JsonMapper json = JsonMapper.builder().build();
     private final JdbcClient jdbc;
@@ -155,7 +158,7 @@ public class Ledger implements LedgerWriter {
                             request.template(), json.writeValueAsString(request.properties()), request.bought(),
                             request.suffixed())
                     .update() == 1;
-            if (!added && !completeAdopted(request)) {
+            if (!added && !isOfSameCustomer(request)) {
                 return;
             }
             final boolean changed = added
@@ -207,7 +210,7 @@ public class Ledger implements LedgerWriter {
     public List<Customer> dueCustomers(final Instant now, final int limit) {
         return jdbc.sql("""
                 SELECT * FROM customer c
-                WHERE NOT synced AND product_number IS NOT NULL
+                WHERE NOT synced AND (product_number IS NOT NULL OR set_properties <> '{}')
                     AND (next_attempt_at IS NULL OR next_attempt_at <= :now)
                     AND NOT EXISTS (SELECT 1 FROM license_grant g
                         WHERE g.source = c.source AND g.customer_number = c.number AND g.dirty)
@@ -257,9 +260,18 @@ public class Ledger implements LedgerWriter {
         return units;
     }
 
+    /**
+     * To be called before a license is created. If the answer to that is lost, NetLicensing may still create it, so the
+     * grant stays due until then even if nothing is left to do, for example after a refund.
+     */
+    public void unitCreating(final Grant grant, final Instant until) {
+        jdbc.sql("UPDATE license_grant SET creating_until = ? WHERE id = ?").params(utc(until), grant.id()).update();
+    }
+
     public void unitCreated(final Grant grant, final int n) {
         transaction.executeWithoutResult(status -> {
             lockGrant(grant.source(), grant.number());
+            createdForSure(grant);
             if (insertUnit(grant, n, UnitState.ACTIVE, null)) {
                 dueAgain(grant);
                 record(licenseChange("license.created", grant, n, null), grant.license(n));
@@ -309,6 +321,7 @@ public class Ledger implements LedgerWriter {
             final String known = reason == null || reason.isBlank() ? "inactive" : reason;
             // units recorded at the same moment must see each other in the count below
             lockGrant(grant.source(), grant.number());
+            createdForSure(grant);
             if (!insertUnit(grant, n, UnitState.INACTIVE, known) && !deactivateUnit(grant, n, known)) {
                 return;
             }
@@ -352,9 +365,10 @@ public class Ledger implements LedgerWriter {
 
     /**
      * Nothing is left to do, unless a purchase, a revocation or a changed property came in meanwhile: then the grant
-     * stays due. It also does while its customer is not marked as synced, so that has to happen first.
+     * stays due. It also does while its customer is not marked as synced, so that has to happen first. While a license
+     * may still appear, see {@link #unitCreating}, the grant is due again after a pause.
      */
-    public void synced(final Grant grant) {
+    public void synced(final Grant grant, final Instant now) {
         transaction.executeWithoutResult(status -> {
             lockGrant(grant.source(), grant.number());
             // a changed property marks this row after the customer, so with the row locked the customer is up to date
@@ -373,6 +387,11 @@ public class Ledger implements LedgerWriter {
                     UPDATE license_grant SET dirty = ?, attempts = 0, next_attempt_at = NULL, last_error = NULL
                     WHERE id = ?
                     """).params(!done, grant.id()).update();
+            if (done) {
+                jdbc.sql("""
+                        UPDATE license_grant SET dirty = TRUE, next_attempt_at = ? WHERE id = ? AND creating_until > ?
+                        """).params(utc(now.plus(LOOK_AGAIN)), grant.id(), utc(now)).update();
+            }
         });
     }
 
@@ -723,28 +742,27 @@ public class Ledger implements LedgerWriter {
     }
 
     /**
-     * Adds what only the purchase says to a grant that was taken over from NetLicensing. Its licenses cannot change
-     * hands, so a purchase of another customer gets none, and an operator has to look at it.
+     * Licenses cannot change hands, so a purchase of another customer under a known number gets none, and an operator
+     * has to look at it. If the grant was taken over from NetLicensing, adds what only the purchase says.
      *
      * @return false if it is one of another customer; then nothing has changed
      */
-    private boolean completeAdopted(final GrantRequest request) {
-        final Optional<Grant> adopted = findGrant(request.source(), request.number())
-                .filter(grant -> grant.template() == null);
-        if (adopted.isEmpty()) {
-            return true;
-        }
-        final String customer = adopted.get().customer();
+    private boolean isOfSameCustomer(final GrantRequest request) {
+        final Grant known = findGrant(request.source(), request.number()).orElseThrow();
+        final String customer = known.customer();
         final Problem clash = new Problem("licensee:" + request.source() + ":" + request.number(), "sync",
                 request.source(), request.number(), "license belongs to another licensee");
         if (customer != null && !customer.equals(request.customer())) {
             reportAnew(clash, true);
             return false;
         }
+        if (known.template() != null) {
+            return true;
+        }
         resolve(clash.key());
         jdbc.sql("UPDATE license_grant SET customer_number = ?, product = ?, template = ?, properties = ? WHERE id = ?")
                 .params(request.customer(), request.product(), request.template(),
-                        json.writeValueAsString(request.properties()), adopted.get().id())
+                        json.writeValueAsString(request.properties()), known.id())
                 .update();
         return true;
     }
@@ -787,6 +805,14 @@ public class Ledger implements LedgerWriter {
     private void dueAgain(final Grant grant) {
         jdbc.sql("UPDATE license_grant SET dirty = TRUE, next_attempt_at = NULL WHERE id = ?").param(grant.id())
                 .update();
+    }
+
+    /**
+     * Ends {@link #unitCreating}, also if another worker has recorded the unit. Units are created one after the other,
+     * so there is no other one that could still appear.
+     */
+    private void createdForSure(final Grant grant) {
+        jdbc.sql("UPDATE license_grant SET creating_until = NULL WHERE id = ?").param(grant.id()).update();
     }
 
     private boolean insertUnit(final Grant grant, final int n, final UnitState state, final String reason) {

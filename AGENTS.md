@@ -59,7 +59,8 @@ With several JDKs on macOS: `export JAVA_HOME=$(/usr/libexec/java_home -v 25)`.
 - An event is saved before it is confirmed. Applying it writes to the ledger only, in one transaction; only `sync` calls
   NetLicensing.
 - An event is identified by source, id and type. The same event twice creates nothing new and sends nothing.
-- The order in which events arrive does not change what is owed. Exception: the first to `claim` a period keeps it.
+- The order in which events arrive does not change what is owed. Exceptions: the first to `claim` a period keeps it,
+  and the first customer to buy under a purchase number keeps that.
 - A license is created at most once; an existing license is never re-activated. License numbers never change their form.
 - A sync is retried without end, a delivery for 7 days. Every step can be cut off and done again.
 - Only the holder of the lease works, but any container may receive events.

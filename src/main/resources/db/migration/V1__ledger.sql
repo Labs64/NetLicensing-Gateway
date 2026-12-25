@@ -65,6 +65,7 @@ CREATE TABLE license_grant (
     attempts        INTEGER NOT NULL DEFAULT 0,
     next_attempt_at TIMESTAMP WITH TIME ZONE,
     last_error      VARCHAR,
+    creating_until  TIMESTAMP WITH TIME ZONE, -- a license whose creation got no answer can appear until then
     UNIQUE (source, number)
 );
 

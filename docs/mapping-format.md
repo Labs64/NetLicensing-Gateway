@@ -49,7 +49,7 @@ match, so the order in which events arrive does not change the result.
 | Operation | Arguments | Effect |
 |---|---|---|
 | `licensee.ensure` | `number`, `alias`, `properties` | Create the licensee unless it exists; an existing one gets the properties it lacks |
-| `licensee.setProperty` | `number`, `name`, `value` | Set one custom property of a licensee that a `licensee.ensure` has named, in this or another event |
+| `licensee.setProperty` | `number`, `name`, `value` | Set one custom property of a licensee. If it does not exist yet, this waits for a `licensee.ensure` in this or another event, and is reported if none arrives |
 | `licensee.link` | `number`, `system`, `id` | Record the licensee's id in another system, such as a CRM. A new id replaces the old one. An id that belongs to another licensee is reported and not recorded; the event still succeeds |
 | `claim` | `key`, `by`, `as` | `as` is true for later steps if `key` is free or already held by the same `by` |
 | `license.create` | `licensee`, `number`, `product`, `quantity`, `properties` | Create from the template mapped to `product`. With `quantity`, creates `number-1` to `number-N` (at most 1000). If the number was bought before, the larger quantity counts |
@@ -90,10 +90,13 @@ In each case, create the missing license in NetLicensing by hand.
 ## Rules
 
 - `events.id` must differ between events of the same type. A second event with the same id and type counts as a
-  repetition and changes nothing. An order number is therefore not enough for refunds: an order can have several, so
-  use the id of the refund. At most 500 characters, and 200 for `events.type`.
+  repetition and changes nothing, unless the first one failed, or was ignored and no longer is. An order number is
+  therefore not enough for refunds: an order can have several, so use the id of the refund. At most 500 characters, and
+  200 for `events.type`.
 - Derive numbers from the source's own ids. A repeated event then creates nothing new, and an existing license is never
   re-activated.
+- A `number` belongs to the first licensee that buys it. A purchase of another licensee under the same `number` creates
+  nothing and is reported.
 - Sources that use the same NetLicensing address must not produce the same license number. If two systems can have the
   same order numbers, start the numbers of one with a text of its own:
   `'"shop2-" + event.order.id + "-" + item.product'`.
@@ -106,7 +109,7 @@ In each case, create the missing license in NetLicensing by hand.
 - One event must not deactivate the same `number` under the same `reason` twice if either time names a count in `units`:
   only the larger count would be kept, so the event fails. Twice `all` is harmless. Another event may repeat both.
 - A `license.deactivate` without its purchase waits for it. `onMissing: fail` (default) reports that, `skip` does not.
-- Time-volume templates get `startDate=now`.
+- Time-volume templates get `startDate=now`, unless `properties` holds a `startDate`.
 - The steps of an event are one transaction: an event that fails leaves nothing behind.
 - Never build a number from personal data: numbers are logged.
 

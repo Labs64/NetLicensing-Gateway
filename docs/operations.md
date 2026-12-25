@@ -182,6 +182,9 @@ A stop waits for the running call to NetLicensing, at most 60 seconds or twice `
 longer. Docker gives a container only 10 seconds by default. A shorter time loses nothing, because work that is cut off
 is safely done again after the next start. To let it finish, start the container with `--stop-timeout 90`.
 
+If NetLicensing has not confirmed that a license was created and a refund follows, the license may still appear. The
+Gateway then looks for it every 5 minutes for an hour after the attempt, and the purchase counts as waiting until then.
+
 The Gateway writes to `/data` and `/tmp` only, so it runs with `--read-only --tmpfs /tmp`.
 
 An example for Amazon ECS is in [deploy/ecs](../deploy/ecs/README.md).

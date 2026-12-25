@@ -11,6 +11,7 @@ import java.util.Map;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import javax.sql.DataSource;
 
@@ -48,7 +49,7 @@ abstract class GrantSyncTest {
     private static final String GRANT = "o1-a";
     private static final String ALIASES = "[\"jane@x.test\"]";
 
-    private final InMemoryLicensing nlic = new InMemoryLicensing();
+    private InMemoryLicensing nlic = new InMemoryLicensing();
     private DataSource dataSource;
     private JdbcClient jdbc;
     private Ledger ledger;
@@ -200,6 +201,30 @@ abstract class GrantSyncTest {
 
         assertThat(grantRow(GRANT)).containsEntry("last_error", "licensee not found");
         assertThat(nlic.licensees).isEmpty();
+    }
+
+    @Test
+    void aPropertyIsSentToALicenseeThatNoEventHasNamed() {
+        nlic.licensees.put("c1", new HashMap<>());
+        ledger.setProperty("s", "c1", "tier", "gold");
+
+        syncAll(NOW);
+
+        assertThat(nlic.licensees.get("c1")).isEqualTo(Map.of("tier", "gold"));
+        assertThat(customerRow()).containsEntry("synced", true);
+    }
+
+    @Test
+    void aPropertyWithoutALicenseeWaitsForIt() {
+        ledger.setProperty("s", "c1", "tier", "gold");
+        syncAll(NOW);
+        assertThat(customerRow()).containsEntry("last_error", "licensee not found").containsEntry("attempts", 1);
+
+        customer(null, Map.of());
+        syncAll(NOW);
+
+        assertThat(nlic.licensees).isEqualTo(Map.of("c1", Map.of("tier", "gold")));
+        assertThat(customerRow()).containsEntry("synced", true).containsEntry("last_error", null);
     }
 
     @Test
@@ -400,6 +425,61 @@ abstract class GrantSyncTest {
         assertThat(grantRow(GRANT)).containsEntry("dirty", true);
     }
 
+    /** NetLicensing goes on with a call that the Gateway has given up, so the license can appear after the refund. */
+    @Test
+    void aLicenseCreatedAfterItsRefundIsFoundAndDeactivated() {
+        final Runnable late = createTimesOut();
+        customer(null, Map.of());
+        buy(GRANT, 1);
+        syncAll(NOW);
+        refund("r1", null);
+        syncAll(NOW);
+        assertThat(grantRow(GRANT)).as("looks again").containsEntry("dirty", true).containsEntry("last_error", null);
+        assertThat(nextAttempt()).isEqualTo(NOW.plusSeconds(300));
+
+        late.run();
+        syncAll(NOW.plusSeconds(300));
+
+        assertThat(nlic.activeLicenses()).isEmpty();
+        assertThat(nlic.licenses.get("o1-a-1").deactivatedBy).isEqualTo("r1");
+        assertThat(grantRow(GRANT)).containsEntry("dirty", false).containsEntry("next_attempt_at", null);
+    }
+
+    @Test
+    void aLicenseThatNeverAppearsIsLookedForDuringAnHour() {
+        createTimesOut();
+        customer(null, Map.of());
+        buy(GRANT, 1);
+        syncAll(NOW);
+        refund("r1", null);
+
+        for (int minute = 0; minute < 60; minute += 5) {
+            syncAll(NOW.plusSeconds(60L * minute));
+            assertThat(grantRow(GRANT)).as("after " + minute + " minutes").containsEntry("dirty", true);
+            assertThat(nextAttempt()).isEqualTo(NOW.plusSeconds(60L * minute + 300));
+        }
+        syncAll(NOW.plusSeconds(3600));
+
+        assertThat(grantRow(GRANT)).containsEntry("dirty", false);
+        assertThat(ledger.problems()).isEmpty();
+        assertThat(nlic.licenses).isEmpty();
+    }
+
+    /** @return lets NetLicensing finish the creation that was given up */
+    private Runnable createTimesOut() {
+        final AtomicReference<Runnable> late = new AtomicReference<>();
+        nlic = new InMemoryLicensing() {
+            @Override
+            public CreateResult createLicense(final Account account, final String licenseeNumber,
+                    final String templateNumber, final String number, final Map<String, String> properties) {
+                late.set(() -> super.createLicense(account, licenseeNumber, templateNumber, number, properties));
+                throw new LicensingException(0, "Timeout");
+            }
+        };
+        sync = syncWith(nlic);
+        return () -> late.get().run();
+    }
+
     @ParameterizedTest
     @ValueSource(booleans = { true, false })
     void aLicenseOfAnotherLicenseeIsLeftAlone(final boolean active) {
@@ -465,6 +545,18 @@ abstract class GrantSyncTest {
         syncAll(NOW);
 
         assertThat(nlic.licenses.get("o1-a-1").properties).isEqualTo(Map.of("p", "v", "startDate", "now"));
+    }
+
+    @Test
+    void aStartDateOfTheMappingIsKept() {
+        nlic.timeVolumeTemplates.add("E1");
+        customer(null, Map.of());
+        ledger.grant(new GrantRequest("s", GRANT, "c1", "a", "E1", Map.of("startDate", "2027-01-01T00:00:00Z"), 1,
+                true));
+
+        syncAll(NOW);
+
+        assertThat(nlic.licenses.get("o1-a-1").properties).isEqualTo(Map.of("startDate", "2027-01-01T00:00:00Z"));
     }
 
     @Test

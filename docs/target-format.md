@@ -76,8 +76,8 @@ The built-in target `webhook` sends every change in full and signs it.
 - an event has failed, keeps being refused by the database, or waits because its source is not configured;
 - a sync with NetLicensing has failed 5 times;
 - the id of a customer in another system belongs to another customer already;
-- a refund finds licenses of 3.0 whose owner is not certain, or a purchase arrives for some that belong to another
-  licensee.
+- a refund finds licenses of 3.0 whose owner is not certain;
+- a purchase arrives under a number that belongs to another licensee.
 
 Other problems, such as a refund without its purchase or a failed delivery, appear only in the log and in
 `gateway status`.

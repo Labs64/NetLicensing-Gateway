@@ -271,7 +271,9 @@ abstract class WorkerTest {
         // before it starts, or it would create the license as well
         second.shop.refund("o1", "a");
         second.started();
-        await().atMost(LONG).until(this::nothingIsLeft);
+        // it has found no license, and looks again later as one may still appear
+        await().atMost(LONG).until(() -> jdbc.sql("SELECT next_attempt_at IS NOT NULL FROM license_grant")
+                .query(Boolean.class).single());
         assertThat(slow.licenses).isEmpty();
         answered.countDown();
 

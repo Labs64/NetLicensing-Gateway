@@ -34,8 +34,9 @@ Where a fix changes a setting, replace the container as described under "Changin
 | `source not configured` | Its secret or file is gone | Put it back (after a mapping file, `docker restart <container>`), or `dismiss` the event |
 | `alias already belongs to another licensee` | Same e-mail on two accounts | Decide in NetLicensing which licensee keeps the alias; the next try succeeds |
 | `Timeout`, `ConnectException` or a `5xx` status | NetLicensing cannot be reached | Wait; it is tried again at least once an hour |
+| `licensee not found` | A property or a purchase for a licensee that no event has named and NetLicensing does not have | Have the source send the customer, or create the licensee; the next try succeeds |
 | status `401` or `403` | API key wrong or lacking rights | Replace the key in the settings |
-| `license belongs to another licensee` | Two sources or customers use the same number | Compare both in NetLicensing; give one source a prefix |
+| `license belongs to another licensee` | Two sources or customers use the same number | Compare both in NetLicensing. Give one source a prefix, or build the number from an id that no two orders share; create an owed license by hand |
 | `purchase not found` | A refund whose purchase never arrived, or one of a charge that created no license | Have the source send the purchase; if there is none, `dismiss` it |
 | `refund exceeds purchase` | More was refunded than bought | Compare with the source, then `dismiss` it |
 | `owner of the license is not certain` | Licenses of 3.0 that may belong to another purchase | See "Upgrading from 3.0" in `docs/operations.md` |

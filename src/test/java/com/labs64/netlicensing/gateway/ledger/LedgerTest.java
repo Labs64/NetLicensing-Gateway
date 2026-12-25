@@ -108,7 +108,7 @@ abstract class LedgerTest {
             for (int n = 1; n <= 3; n++) {
                 ledger.unitCreated(grant, n);
             }
-            ledger.synced(grant);
+            ledger.synced(grant, Instant.now());
         });
 
         assertThat(due()).hasSize(1);
@@ -206,6 +206,29 @@ abstract class LedgerTest {
         buy(5);
         assertThat(grant().bought()).isEqualTo(5);
         assertThat(ledger.owed(grant())).isEqualTo(5);
+    }
+
+    @Test
+    void aNumberThatAnotherCustomerBoughtIsReportedAndStaysWithTheFirst(final CapturedOutput output) {
+        buy(1);
+        settle();
+
+        ledger.grant(new GrantRequest("s", GRANT, "c2", "b", "E2", Map.of(), 3, true));
+
+        assertThat(due()).isEmpty();
+        assertThat(jdbc.sql("SELECT customer_number, product, template, bought FROM license_grant").query()
+                .singleRow()).containsEntry("customer_number", "c1").containsEntry("product", "a")
+                .containsEntry("template", "E1").containsEntry("bought", 1);
+        assertThat(ledger.problems()).singleElement().satisfies(problem -> {
+            assertThat(problem.kind()).isEqualTo("sync");
+            assertThat(problem.reference()).isEqualTo(GRANT);
+            assertThat(problem.reason()).isEqualTo("license belongs to another licensee");
+        });
+        assertThat(output.getAll()).contains("license belongs to another licensee");
+
+        buy(2);
+        assertThat(grant().bought()).as("the first customer can still buy more").isEqualTo(2);
+        assertThat(ledger.problems()).as("still open").hasSize(1);
     }
 
     @Test
@@ -635,11 +658,11 @@ abstract class LedgerTest {
         refund("r1", 1);
         ledger.unitDeactivating(grant, 2);
 
-        ledger.synced(grant);
+        ledger.synced(grant, Instant.now());
         assertThat(due()).hasSize(1);
 
         ledger.unitDeactivated(grant, 2, "r1");
-        ledger.synced(grant);
+        ledger.synced(grant, Instant.now());
         assertThat(due()).isEmpty();
     }
 
@@ -651,12 +674,46 @@ abstract class LedgerTest {
         ledger.unitCreated(grant(), 1);
         ledger.syncFailed(grant(), "Timeout", Instant.EPOCH);
 
-        ledger.synced(grant());
+        ledger.synced(grant(), Instant.now());
 
         assertThat(due()).isEmpty();
         assertThat(jdbc.sql("SELECT attempts, last_error, next_attempt_at FROM license_grant").query().singleRow())
                 .containsEntry("attempts", 0).containsEntry("last_error", null)
                 .containsEntry("next_attempt_at", null);
+    }
+
+    @Test
+    void aGrantStaysDueWhileALicenseMayStillAppear() {
+        final Instant now = Instant.now();
+        buy(1);
+        final Grant grant = grant();
+        ledger.unitCreating(grant, now.plusSeconds(600));
+        refund("r1", null);
+
+        ledger.synced(grant, now);
+        assertThat(ledger.dueGrants(now.plusSeconds(299), 1)).isEmpty();
+        assertThat(ledger.dueGrants(now.plusSeconds(300), 1)).hasSize(1);
+
+        ledger.synced(grant, now.plusSeconds(600));
+        assertThat(ledger.dueGrants(now.plusSeconds(86_400), 1)).isEmpty();
+    }
+
+    @Test
+    void aLicenseThatAnotherWorkerHasRecordedCannotAppearAnyMore() {
+        buy(2);
+        final Grant grant = grant();
+        ledger.unitCreated(grant, 1);
+        ledger.unitFoundInactive(grant, 2, "r1");
+
+        ledger.unitCreating(grant, Instant.now().plusSeconds(600));
+        ledger.unitCreated(grant, 1);
+        ledger.synced(grant, Instant.now());
+        assertThat(ledger.dueGrants(Instant.now().plusSeconds(86_400), 1)).isEmpty();
+
+        ledger.unitCreating(grant, Instant.now().plusSeconds(600));
+        ledger.unitFoundInactive(grant, 2, "r1");
+        ledger.synced(grant, Instant.now());
+        assertThat(ledger.dueGrants(Instant.now().plusSeconds(86_400), 1)).isEmpty();
     }
 
     @Test
@@ -666,11 +723,11 @@ abstract class LedgerTest {
         ledger.unitCreated(grant, 1);
         refund("r1", 1);
 
-        ledger.synced(grant);
+        ledger.synced(grant, Instant.now());
         assertThat(due()).hasSize(1);
 
         ledger.unitDeactivated(grant, 1, "r1");
-        ledger.synced(grant);
+        ledger.synced(grant, Instant.now());
         assertThat(due()).isEmpty();
     }
 
@@ -683,11 +740,11 @@ abstract class LedgerTest {
         ledger.unitCreated(grant, 1);
         ledger.setProperty("s", "c1", "a", "2");
 
-        ledger.synced(grant);
+        ledger.synced(grant, Instant.now());
         assertThat(due()).hasSize(1);
 
         customerIsSynced();
-        ledger.synced(grant);
+        ledger.synced(grant, Instant.now());
         assertThat(due()).isEmpty();
     }
 
@@ -699,7 +756,7 @@ abstract class LedgerTest {
         final Grant grant = grant();
         ledger.unitCreated(grant, 1);
 
-        overlapping(() -> ledger.setProperty("s", "c1", "a", "2"), () -> ledger.synced(grant));
+        overlapping(() -> ledger.setProperty("s", "c1", "a", "2"), () -> ledger.synced(grant, Instant.now()));
 
         assertThat(due()).hasSize(1);
     }
@@ -711,7 +768,7 @@ abstract class LedgerTest {
         ledger.unitCreated(grant, 1);
         buy(2);
 
-        ledger.synced(grant);
+        ledger.synced(grant, Instant.now());
 
         assertThat(due()).hasSize(1);
     }
@@ -723,7 +780,7 @@ abstract class LedgerTest {
         ledger.unitCreated(grant(), 2);
         ledger.unitDeactivated(grant(), 2, "gone");
 
-        ledger.synced(grant());
+        ledger.synced(grant(), Instant.now());
 
         assertThat(due()).isEmpty();
     }
@@ -798,9 +855,16 @@ abstract class LedgerTest {
     // when a customer is due
 
     @Test
-    void onlyAnUnsyncedCustomerWithAProductAndNoDirtyGrantIsDue() {
+    void aCustomerWithAPropertyToSetIsDueEvenIfItWasNeverNamed() {
+        ledger.setProperty("s", "c1", "a", "1");
+
+        assertThat(dueCustomers()).containsExactly("c1");
+    }
+
+    @Test
+    void onlyAnUnsyncedCustomerWithSomethingToSendAndNoDirtyGrantIsDue() {
         ledger.customer("s", "P1", "c1", null, Map.of());
-        ledger.setProperty("s", "c2", "a", "1");
+        ledger.link("s", "c2", "crm", "7");
         assertThat(dueCustomers()).containsExactly("c1");
 
         buy(1);
