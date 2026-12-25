@@ -46,23 +46,24 @@ public class WebhookController {
         if (body.length > MAX_BODY_BYTES) {
             return status(HttpStatus.CONTENT_TOO_LARGE);
         }
-        if (!source.verify(body, request::getHeader)) {
-            LOG.warn("source={} rejected: verification failed", source.name());
-            return status(HttpStatus.UNAUTHORIZED);
-        }
         final List<Event> events;
+        // errors too: the server would log them with their message
         try {
+            if (!source.verify(body, request::getHeader)) {
+                LOG.warn("source={} rejected: verification failed", source.name());
+                return status(HttpStatus.UNAUTHORIZED);
+            }
             events = source.parse(body);
         } catch (final IllegalArgumentException e) {
             return unreadable(source);
-        } catch (final RuntimeException e) {
+        } catch (final RuntimeException | Error e) {
             return notSaved(source, e);
         }
         try {
             inbox.save(source, events);
         } catch (final UnstorableEventException e) {
             return unreadable(source);
-        } catch (final RuntimeException e) {
+        } catch (final RuntimeException | Error e) {
             return notSaved(source, e);
         }
         return status(HttpStatus.OK);
@@ -74,7 +75,7 @@ public class WebhookController {
     }
 
     /** Not confirmed, so the source sends it again. */
-    private static ResponseEntity<Void> notSaved(final EventSource source, final RuntimeException e) {
+    private static ResponseEntity<Void> notSaved(final EventSource source, final Throwable e) {
         // the message may hold values of the events
         LOG.error("source={} not saved: {}", source.name(), e.getClass().getSimpleName());
         return status(HttpStatus.INTERNAL_SERVER_ERROR);

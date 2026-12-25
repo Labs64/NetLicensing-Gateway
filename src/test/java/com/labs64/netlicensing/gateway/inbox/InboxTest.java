@@ -425,6 +425,30 @@ abstract class InboxTest {
         assertThat(shop.inbox.hasNew()).isFalse();
     }
 
+    @Test
+    void anErrorFailsTheEventAndHoldsUpNothing(final CapturedOutput output) {
+        final JavaSource source = new JavaSource((event, writer) -> {
+            if ("e1".equals(event.id())) {
+                throw new StackOverflowError("secret");
+            }
+        });
+        final ExampleInbox gateway = new ExampleInbox(database, "", source);
+        gateway.inbox.save(source, List.of(known("e1"), known("e2")));
+
+        gateway.applyAll();
+
+        assertThat(states()).containsExactly("e1 FAILED", "e2 APPLIED");
+        assertThat(jdbc.sql("SELECT number FROM customer").query(String.class).list()).containsExactly("e2");
+        assertThat(ledger.problems()).singleElement().satisfies(problem -> {
+            assertThat(problem.reference()).isEqualTo("e1");
+            assertThat(problem.reason()).isEqualTo("StackOverflowError");
+        });
+        assertThat(gateway.inbox.hasNew()).isFalse();
+        assertThat(output.getAll()).contains("StackOverflowError").doesNotContain("secret");
+        assertThat(gateway.inbox.dismiss(gateway.inbox.find("e1").getFirst())).isTrue();
+        assertThat(ledger.problems()).isEmpty();
+    }
+
     static List<RuntimeException> notTheFaultOfTheEvent() {
         return List.of(new CannotAcquireLockException("secret"), new QueryTimeoutException("secret"),
                 new DataAccessResourceFailureException("secret"), new CannotCreateTransactionException("secret"),

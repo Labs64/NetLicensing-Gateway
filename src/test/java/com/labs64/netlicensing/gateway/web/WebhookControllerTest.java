@@ -1,14 +1,16 @@
 package com.labs64.netlicensing.gateway.web;
 
 import static com.github.tomakehurst.wiremock.client.WireMock.anyUrl;
-import static com.github.tomakehurst.wiremock.client.WireMock.any;
 import static com.github.tomakehurst.wiremock.client.WireMock.anyRequestedFor;
 import static com.github.tomakehurst.wiremock.client.WireMock.get;
 import static com.github.tomakehurst.wiremock.client.WireMock.post;
 import static com.github.tomakehurst.wiremock.client.WireMock.urlPathMatching;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -18,6 +20,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.Base64;
 import java.util.Map;
+import java.util.Optional;
 
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
@@ -27,6 +30,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.health.actuate.endpoint.CompositeHealthDescriptor;
 import org.springframework.boot.health.actuate.endpoint.HealthEndpoint;
@@ -41,8 +46,10 @@ import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 
+import com.github.tomakehurst.wiremock.client.WireMock;
 import com.github.tomakehurst.wiremock.junit5.WireMockExtension;
 import com.labs64.netlicensing.gateway.NlicStubs;
+import com.labs64.netlicensing.gateway.inbox.EventSource;
 import com.labs64.netlicensing.gateway.inbox.EventSources;
 import com.labs64.netlicensing.gateway.inbox.Inbox;
 
@@ -197,7 +204,7 @@ class WebhookControllerTest {
 
     @Test
     void healthFollowsTheDatabaseNotNetLicensing() throws Exception {
-        NLIC.stubFor(any(anyUrl()).willReturn(NlicStubs.error(500, "ServiceException", "down")));
+        NLIC.stubFor(WireMock.any(anyUrl()).willReturn(NlicStubs.error(500, "ServiceException", "down")));
 
         assertThat(sendBatch(batch(event("outage", "a"))).statusCode()).isEqualTo(200);
 
@@ -245,6 +252,28 @@ class WebhookControllerTest {
                 .doesNotContain("secret of the database");
     }
 
+    /** The server would log an error that it gets, with its message. */
+    @ParameterizedTest
+    @ValueSource(strings = { "verify", "parse", "save" })
+    void anErrorIs500WithoutItsMessage(final String step, final CapturedOutput output) throws Exception {
+        final Error error = new StackOverflowError("secret of the event");
+        final EventSource source = mock(EventSource.class);
+        when(source.name()).thenReturn("broken");
+        when(source.verify(any(), any())).thenReturn(true);
+        final Inbox inbox = mock(Inbox.class);
+        switch (step) {
+            case "verify" -> when(source.verify(any(), any())).thenThrow(error);
+            case "parse" -> when(source.parse(any())).thenThrow(error);
+            default -> doThrow(error).when(inbox).save(any(), any());
+        }
+        final EventSources broken = mock(EventSources.class);
+        when(broken.find("broken")).thenReturn(Optional.of(source));
+
+        assertThat(new WebhookController(broken, inbox).receive("broken", new MockHttpServletRequest())
+                .getStatusCode().value()).isEqualTo(500);
+        assertThat(output.getAll()).contains("not saved: StackOverflowError").doesNotContain("secret of the event");
+    }
+
     @Test
     void emptyBatchIs200() throws Exception {
         assertThat(sendBatch(batch()).statusCode()).isEqualTo(200);
@@ -264,7 +293,7 @@ class WebhookControllerTest {
         final StringBuilder seen = new StringBuilder(sendBatch(body).body());
         awaitLicense("o-leak");
         for (final int status : new int[] { 400, 500 }) {
-            NLIC.stubFor(any(anyUrl()).willReturn(
+            NLIC.stubFor(WireMock.any(anyUrl()).willReturn(
                     NlicStubs.error(status, "IllegalArgumentException", "jane@x.test Jane Buyer " + API_KEY)));
             // a new event, as nothing is sent for one that is applied already
             seen.append(sendBatch(batch(event("leak-" + status, "a"))).body());

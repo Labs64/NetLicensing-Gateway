@@ -70,6 +70,8 @@ CREATE TABLE license_grant (
 
 -- whether a license found in NetLicensing belongs to a grant of any source
 CREATE INDEX license_grant_by_number ON license_grant (number);
+-- the grants of a customer, which the look for customers to sync and a changed property need
+CREATE INDEX license_grant_by_customer ON license_grant (source, customer_number);
 
 -- Purchases and revocations of one grant wait for each other here, even before the grant exists.
 CREATE TABLE grant_lock (

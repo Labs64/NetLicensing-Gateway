@@ -55,6 +55,21 @@ abstract class SchemaTest {
         assertThat(jdbc.sql(insert).update()).isZero();
     }
 
+    /** The sync looks for the grants of every customer that waits, and a changed property for those of one. */
+    @Test
+    void grantsCanBeFoundByTheirCustomerWithoutAScan() throws SQLException {
+        final List<String> columns = new ArrayList<>();
+        try (Connection connection = database.getConnection();
+                ResultSet index = connection.getMetaData().getIndexInfo(null, null, "license_grant", false, true)) {
+            while (index.next()) {
+                if ("license_grant_by_customer".equals(index.getString("INDEX_NAME"))) {
+                    columns.add(index.getString("COLUMN_NAME"));
+                }
+            }
+        }
+        assertThat(columns).containsExactly("source", "customer_number");
+    }
+
     /** Commands look events up by their id, whatever the source. */
     @Test
     void eventsCanBeFoundByTheirIdWithoutAScan() throws SQLException {

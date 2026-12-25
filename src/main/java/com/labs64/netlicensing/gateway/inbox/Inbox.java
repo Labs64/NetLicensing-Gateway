@@ -321,6 +321,9 @@ public class Inbox {
             } else {
                 giveUp(event, "FAILED", error);
             }
+        } catch (final Error e) {
+            // such as a StackOverflowError: the event would stay new for ever and end every round here
+            giveUp(event, "FAILED", e.getClass().getSimpleName());
         }
     }
 
