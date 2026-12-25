@@ -57,7 +57,14 @@ public class MappingEngine {
         variables.put("event", event.raw());
         variables.put("config", source.config());
         try {
-            new Run(source, event, licensing).steps(steps, variables);
+            final Run run = new Run(source, event, licensing);
+            run.steps(steps, variables);
+            if (run.operations == 0) {
+                // e.g. a charge for an already licensed period: make it findable when a buyer asks
+                LOG.warn("source={} event={} type={} processed: nothing to do", name, mask(event.id()),
+                        mask(event.type()));
+                return;
+            }
         } catch (final EventFailedException e) {
             throw e;
         } catch (final ExpressionException | LicensingException e) {
@@ -77,6 +84,7 @@ public class MappingEngine {
         private final Account account;
         private final Set<String> created = new HashSet<>();
         private int matches;
+        private int operations;
 
         Run(final SourceRuntime source, final Event event, final Licensing licensing) {
             this.source = source;
@@ -249,6 +257,7 @@ public class MappingEngine {
         }
 
         private void done(final String operation, final String number, final String outcome) {
+            operations++;
             LOG.info("source={} event={} {} number={} outcome={}", source.mapping().source(), mask(event.id()),
                     operation, mask(number), outcome);
         }

@@ -113,7 +113,7 @@ Expressions can read the event, the source's non-secret configuration and values
 
 ### FastSpring mapping
 
-Webhook expansion must be on.
+Webhook expansion must be on. Subscription add-ons (`parentSubscription`) are licensed and renewed with their subscription; add-ons of a trial get nothing until charged.
 
 | Event | Action |
 |---|---|

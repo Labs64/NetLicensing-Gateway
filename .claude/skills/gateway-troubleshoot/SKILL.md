@@ -19,6 +19,8 @@ Never paste payloads, keys or buyer data into the chat or into issues.
 | `unmapped product X` | Product not in the map | Add it, or list it as ignored |
 | `alias already belongs to another licensee` | Same e-mail on two accounts | Decide in NetLicensing which licensee keeps the alias |
 | `expression failed at file:line` | Field missing, often webhook expansion off | Turn expansion on, or guard with `has()` |
+| `processed: nothing to do` | Billing period already licensed (proration, or a renewal arriving late), or product ignored | Compare with the order in the source; create any owed license in NetLicensing by hand |
+| `Timeout` | NetLicensing did not answer in time | Check its availability; the retry follows |
 | `nothing to deactivate` | Refund arrived before the purchase was processed | Fix the purchase event first; the retry follows |
 | `status 401` or `403` | API key wrong or lacking rights | Replace the key |
 

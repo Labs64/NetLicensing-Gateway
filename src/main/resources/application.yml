@@ -25,6 +25,7 @@ gateway:
   netlicensing:
     base-url: ${NETLICENSING_BASE_URL:https://go.netlicensing.io/core/v2/rest}
     api-key: ${NETLICENSING_API_KEY:}
+    timeout: ${NETLICENSING_TIMEOUT:30s}
   mappings-dir: ${GATEWAY_MAPPINGS_DIR:}
   sources:
     fastspring:

@@ -57,6 +57,7 @@ Released versions are published as `ghcr.io/labs64/netlicensing-gateway`. Put th
 |---|---|
 | `NETLICENSING_API_KEY` | API key that may create and update licensees and licenses |
 | `NETLICENSING_BASE_URL` | Default `https://go.netlicensing.io/core/v2/rest` |
+| `NETLICENSING_TIMEOUT` | Limit for one NetLicensing call, default `30s` |
 | `FASTSPRING_WEBHOOK_SECRET` | Enables the source. The webhook's HMAC SHA256 secret |
 | `FASTSPRING_PRODUCT_NUMBER` | NetLicensing product that receives the licensees |
 | `FASTSPRING_PRODUCTS` | `id=template,id=template`: FastSpring product path to license template number |
@@ -87,6 +88,14 @@ What happens:
   A chargeback deactivates the whole order.
 - A product that is neither mapped nor ignored fails the event, and FastSpring retries it for 7 days.
 - A buyer e-mail that already belongs to another licensee also fails the event.
+- Subscription add-ons are licensed and renewed with their subscription.
+
+Known limits. In these cases the event is acknowledged, so check the licensee by hand:
+
+- Licenses are created once per billing period. A proration charge (for example seats added mid-period) and a renewal
+  that arrives after a later one create nothing; the log says `processed: nothing to do`.
+- Co-term group renewals (`subscription.group.charge.completed`) are not handled.
+- If a chargeback arrives while its order is still being retried, the retry can create the remaining licenses.
 
 ## Check a mapping without NetLicensing
 

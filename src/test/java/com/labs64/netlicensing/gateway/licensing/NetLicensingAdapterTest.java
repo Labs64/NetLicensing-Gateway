@@ -27,7 +27,7 @@ class NetLicensingAdapterTest {
     @RegisterExtension
     static final WireMockExtension NLIC = WireMockExtension.newInstance().build();
 
-    private final NetLicensingAdapter adapter = new NetLicensingAdapter();
+    private final NetLicensingAdapter adapter = new NetLicensingAdapter(java.time.Duration.ofSeconds(10));
 
     private static Account account() {
         return new Account(NLIC.baseUrl() + "/core/v2/rest", "key-1");
@@ -139,6 +139,18 @@ class NetLicensingAdapterTest {
                     assertThat(trace.toString()).contains("IllegalArgumentException")
                             .doesNotContain("jane@x.test", "key-1");
                 });
+    }
+
+    @Test
+    void aStalledServerCallIsAbandoned() {
+        NLIC.stubFor(get(urlPathEqualTo("/core/v2/rest/license/N1"))
+                .willReturn(NlicStubs.item("License", LICENSE).withFixedDelay(5_000)));
+        final NetLicensingAdapter impatient = new NetLicensingAdapter(java.time.Duration.ofMillis(300));
+        final long started = System.nanoTime();
+
+        assertThatThrownBy(() -> impatient.findLicense(account(), "N1")).isInstanceOf(LicensingException.class)
+                .hasMessageContaining("Timeout");
+        assertThat(java.time.Duration.ofNanos(System.nanoTime() - started)).isLessThan(java.time.Duration.ofSeconds(3));
     }
 
     @Test

@@ -2,9 +2,17 @@ package com.labs64.netlicensing.gateway.licensing;
 
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
 import com.labs64.netlicensing.domain.entity.License;
@@ -32,6 +40,14 @@ public class NetLicensingAdapter implements Licensing {
     @FunctionalInterface
     private interface Call<T> {
         T run() throws NetLicensingException;
+    }
+
+    /** The client library sets no timeout of its own, so each call runs where it can be abandoned. */
+    private final ExecutorService calls = Executors.newVirtualThreadPerTaskExecutor();
+    private final Duration timeout;
+
+    public NetLicensingAdapter(@Value("${gateway.netlicensing.timeout:30s}") final Duration timeout) {
+        this.timeout = timeout;
     }
 
     @Override
@@ -105,7 +121,7 @@ public class NetLicensingAdapter implements Licensing {
         return URLEncoder.encode(number, StandardCharsets.UTF_8).replace("+", "%20");
     }
 
-    private static <T> Optional<T> find(final Call<T> call) {
+    private <T> Optional<T> find(final Call<T> call) {
         try {
             return Optional.of(call(call));
         } catch (final LicensingException e) {
@@ -116,7 +132,7 @@ public class NetLicensingAdapter implements Licensing {
         }
     }
 
-    private static <T> CreateResult create(final Call<T> call) {
+    private <T> CreateResult create(final Call<T> call) {
         try {
             call(call);
             return CreateResult.CREATED;
@@ -128,13 +144,22 @@ public class NetLicensingAdapter implements Licensing {
         }
     }
 
-    private static <T> T call(final Call<T> call) {
+    private <T> T call(final Call<T> call) {
+        final Future<T> result = calls.submit(call::run);
         try {
-            return call.run();
-        } catch (final ServiceException e) {
-            throw new LicensingException(e.getStatusCode(), errorId(e));
-        } catch (final NetLicensingException | RuntimeException e) {
-            throw new LicensingException(0, e.getClass().getSimpleName());
+            return result.get(timeout.toMillis(), TimeUnit.MILLISECONDS);
+        } catch (final TimeoutException e) {
+            result.cancel(true);
+            throw new LicensingException(0, "Timeout");
+        } catch (final InterruptedException e) {
+            result.cancel(true);
+            Thread.currentThread().interrupt();
+            throw new LicensingException(0, "Interrupted");
+        } catch (final ExecutionException e) {
+            if (e.getCause() instanceof ServiceException service) {
+                throw new LicensingException(service.getStatusCode(), errorId(service));
+            }
+            throw new LicensingException(0, e.getCause().getClass().getSimpleName());
         }
     }
 

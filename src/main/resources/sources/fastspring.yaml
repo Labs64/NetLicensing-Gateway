@@ -26,7 +26,13 @@ on:
             number: event.data.id + "-" + item.product
             product: item.product
             quantity: item.quantity
-          when: '!(has(item.subscription) && item.subscription.state == "trial")'
+          # no license yet for a trial, nor for an add-on of a subscription that starts with a trial
+          when: >-
+            !(has(item.subscription) && item.subscription.state == "trial")
+            && !(has(item.parentSubscription) && (type(item.parentSubscription) == type("")
+            ? event.data.items.exists(i, has(i.subscription) && i.subscription.state == "trial"
+            && i.subscription.id == item.parentSubscription)
+            : has(item.parentSubscription.state) && item.parentSubscription.state == "trial"))
         - licensee.read: { number: event.data.account.id, as: lic }
           when: >-
             has(item.subscription) && item.subscription.state != "trial" && has(item.subscription.sequence)
@@ -43,13 +49,14 @@ on:
   subscription.charge.completed:
     - licensee.read: { number: event.data.account.id, as: lic }
       when: event.data.status == "successful"
+    # the order lines of this subscription and of its add-ons
     - forEach: >-
-        event.data.order.items.exists(i, has(i.subscription)
-        && (type(i.subscription) == type("") ? i.subscription == event.data.subscription.id
-        : i.subscription.id == event.data.subscription.id))
-        ? event.data.order.items.filter(i, has(i.subscription)
-        && (type(i.subscription) == type("") ? i.subscription == event.data.subscription.id
-        : i.subscription.id == event.data.subscription.id))
+        event.data.order.items.exists(i, (has(i.subscription) && (type(i.subscription) == type("") ? i.subscription : i.subscription.id)
+        == event.data.subscription.id) || (has(i.parentSubscription) && (type(i.parentSubscription) == type("")
+        ? i.parentSubscription : i.parentSubscription.id) == event.data.subscription.id))
+        ? event.data.order.items.filter(i, (has(i.subscription) && (type(i.subscription) == type("") ? i.subscription : i.subscription.id)
+        == event.data.subscription.id) || (has(i.parentSubscription) && (type(i.parentSubscription) == type("")
+        ? i.parentSubscription : i.parentSubscription.id) == event.data.subscription.id))
         : [{"product": event.data.subscription.product}]
       as: item
       when: &newPeriod >-
@@ -60,7 +67,7 @@ on:
             licensee: event.data.account.id
             number: event.data.order.id + "-" + item.product
             product: item.product
-            quantity: event.data.subscription.quantity
+            quantity: 'has(item.quantity) ? item.quantity : event.data.subscription.quantity'
     - licensee.setProperty:
         number: event.data.account.id
         name: '"fsSeq_" + event.data.subscription.id'

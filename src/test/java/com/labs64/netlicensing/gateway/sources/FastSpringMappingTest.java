@@ -12,7 +12,7 @@ import com.labs64.netlicensing.gateway.engine.EventFailedException;
 class FastSpringMappingTest {
 
     private final SourceTestSupport fs = new SourceTestSupport("fastspring",
-            Map.of("cloud-storage", "E1", "pro-monthly", "E2"));
+            Map.of("cloud-storage", "E1", "pro-monthly", "E2", "addon", "E3"));
 
     private static String sample(final String name) {
         return SourceTestSupport.read("samples/fastspring/" + name + ".json");
@@ -86,6 +86,36 @@ class FastSpringMappingTest {
                 .replace("\"subscription\": \"sub-1\"", "\"subscription\": \"other\""));
 
         assertThat(fs.nlic.licenses).containsKeys("ord-2-pro-monthly-1", "ord-4-pro-monthly-2");
+    }
+
+    private static final String ADDON =
+            ", {\"product\": \"addon\", \"quantity\": 1, \"parentSubscription\": \"sub-1\"}";
+
+    private static String withAddon(final String body) {
+        // the last bracket closes "events", the one before it closes "items"
+        final int end = body.lastIndexOf(']', body.lastIndexOf(']') - 1);
+        return body.substring(0, end) + ADDON + body.substring(end);
+    }
+
+    private static String renewalWithAddon() {
+        return sample("charge-completed").replace("\"subscription\": \"sub-1\"\n",
+                "\"subscription\": \"sub-1\"\n }" + ADDON.substring(0, ADDON.length() - 1) + "\n");
+    }
+
+    @Test
+    void addOnsRenewWithTheirSubscriptionAndKeepTheirOwnQuantity() {
+        fs.send(withAddon(sample("order-completed")));
+        fs.send(renewalWithAddon());
+
+        assertThat(fs.nlic.licenses).containsKeys("ord-1-addon-1", "ord-2-addon-1", "ord-2-pro-monthly-2")
+                .doesNotContainKey("ord-2-addon-2");
+    }
+
+    @Test
+    void addOnsOfATrialGetNoLicenseYet() {
+        fs.send(withAddon(sample("order-completed").replace("\"active\"", "\"trial\"")));
+
+        assertThat(fs.nlic.licenses).hasSize(3).doesNotContainKey("ord-1-addon-1");
     }
 
     @Test

@@ -268,6 +268,13 @@ class MappingEngineTest {
     }
 
     @Test
+    void anEventThatWritesNothingSaysSo(final CapturedOutput output) {
+        process("renew", Map.of("acc", "acc1", "ok", false, "seq", 2));
+
+        assertThat(output.getAll()).contains("type=renew processed: nothing to do");
+    }
+
+    @Test
     void unknownEventTypeIsIgnored() {
         process("something.else", Map.of());
 
