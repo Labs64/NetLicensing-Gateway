@@ -387,6 +387,38 @@ abstract class AdoptionTest {
         assertThat(problems()).isEmpty();
     }
 
+    @Test
+    void aDismissedDoubtIsReportedAnewWithTheNextRefundButNotWithTheSame() {
+        existing("c1", "o1-a-1");
+        existing("c2", "o1-a-2");
+        refund("r1", 1);
+        syncAll(NOW);
+        ledger.dismiss(ledger.problems().getFirst());
+
+        refund("r1", 1);
+        syncAll(NOW);
+        assertThat(problems()).isEmpty();
+
+        refund("r2", 1);
+        syncAll(NOW);
+        assertThat(problems()).containsExactly("o1-a: licenses belong to different licensees");
+        assertThat(changes()).hasSize(2);
+    }
+
+    @Test
+    void aDismissedPurchaseOfAnotherCustomerIsReportedAnewWithTheNext() {
+        threeOfWhichOneIsRefunded();
+        refund("r1", 1);
+        syncAll(NOW);
+        buy("c2", 3);
+        assertThat(problems()).containsExactly("o1-a: " + ANOTHER_LICENSEE);
+        ledger.dismiss(ledger.problems().getFirst());
+
+        buy("c3", 3);
+
+        assertThat(problems()).containsExactly("o1-a: " + ANOTHER_LICENSEE);
+    }
+
     private void assertNotAdopted() {
         assertThat(count("license_grant")).isZero();
         assertThat(changes()).extracting(change -> change.get("type")).containsExactly("attention.needed");

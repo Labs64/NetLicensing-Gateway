@@ -80,7 +80,7 @@ class Adoption {
     /** Takes nothing over; an operator has to decide. */
     private void leave(final Lookup lookup, final String reason) {
         // first, as nobody would do it once the lookup is recorded
-        ledger.report(new Problem(GrantSync.problemKey(lookup.source(), lookup.number()), "sync", lookup.source(),
+        ledger.reportAnew(new Problem(GrantSync.problemKey(lookup.source(), lookup.number()), "sync", lookup.source(),
                 lookup.number(), reason), true);
         ledger.lookedUp(lookup);
     }

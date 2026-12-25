@@ -37,7 +37,8 @@ docker exec <container> java -jar gateway.jar ops status
 - `dismiss` takes a failed event, one whose source is gone or that the database keeps refusing, a failed delivery, or
   the reference of any other problem in `status`, such as a refund with `purchase not found`. It changes no license, nor
   what the Gateway knows about purchases and refunds. A dismissed event is never applied. Another kind of problem is
-  reported again if it is solved and comes back, or if its reason changes.
+  reported again if it is solved and comes back, if its reason changes, or if another event causes it, such as one more
+  refund that exceeds the purchase.
 
 The commands use the Unix socket `/tmp/gateway.sock`, which only the user of the Gateway can open. Set
 `GATEWAY_OPS_SOCKET` in the container to move it. If it cannot be created, for example because `/tmp` is read-only, the

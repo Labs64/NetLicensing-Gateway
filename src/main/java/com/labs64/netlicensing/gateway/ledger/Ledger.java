@@ -128,7 +128,7 @@ public class Ledger implements LedgerWriter {
                 insertLink(source, number, system, current);
             }
             // without the id, which may be anything the source sent
-            report(new Problem(key, "link", source, number, "link belongs to another customer"), true);
+            reportAnew(new Problem(key, "link", source, number, "link belongs to another customer"), true);
             return false;
         });
     }
@@ -478,8 +478,9 @@ public class Ledger implements LedgerWriter {
     // problems
 
     /**
-     * While the problem is known already, only its reason is kept up to date. One that was dismissed stays quiet as
-     * long as it has the same reason; with another one it counts as new.
+     * For what the Gateway checks or tries again by itself. While the problem is known already, only its reason is kept
+     * up to date. One that was dismissed stays quiet as long as it has the same reason; with another one it counts as
+     * new.
      *
      * @param announce whether other systems hear about it
      */
@@ -506,8 +507,20 @@ public class Ledger implements LedgerWriter {
         });
     }
 
-    public void resolve(final String problemKey) {
-        jdbc.sql("DELETE FROM problem WHERE problem_key = ?").param(problemKey).update();
+    /**
+     * The same for what an event has caused. Nothing repeats such a report by itself, so each one is about something
+     * new, and a problem that was dismissed is reported anew even with the same reason.
+     */
+    public void reportAnew(final Problem problem, final boolean announce) {
+        transaction.executeWithoutResult(status -> {
+            jdbc.sql("DELETE FROM problem WHERE problem_key = ? AND dismissed").param(problem.key()).update();
+            report(problem, announce);
+        });
+    }
+
+    /** @return whether there was such a problem */
+    public boolean resolve(final String problemKey) {
+        return jdbc.sql("DELETE FROM problem WHERE problem_key = ?").param(problemKey).update() == 1;
     }
 
     /**
@@ -575,7 +588,10 @@ public class Ledger implements LedgerWriter {
         return key.endsWith(about);
     }
 
-    /** Stops reporting the problem until it is solved and comes back, or its reason changes. */
+    /**
+     * Stops reporting the problem until it is solved and comes back, its reason changes, or another event causes it,
+     * see {@link #reportAnew}.
+     */
     public void dismiss(final Problem problem) {
         jdbc.sql("UPDATE problem SET dismissed = TRUE WHERE problem_key = ?").param(problem.key()).update();
     }
@@ -718,7 +734,7 @@ public class Ledger implements LedgerWriter {
         final Problem clash = new Problem("licensee:" + request.source() + ":" + request.number(), "sync",
                 request.source(), request.number(), "license belongs to another licensee");
         if (customer != null && !customer.equals(request.customer())) {
-            report(clash, true);
+            reportAnew(clash, true);
             return false;
         }
         resolve(clash.key());
@@ -743,7 +759,7 @@ public class Ledger implements LedgerWriter {
                     WHERE r.source = g.source AND r.grant_number = g.number), 0)
                 FROM license_grant g WHERE g.source = ? AND g.number = ?
                 """).params(source, number).query(Boolean.class).single()) {
-            report(problem, false);
+            reportAnew(problem, false);
         } else {
             resolve(problem.key());
         }

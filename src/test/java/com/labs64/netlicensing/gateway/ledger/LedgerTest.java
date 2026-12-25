@@ -922,6 +922,38 @@ abstract class LedgerTest {
         assertThat(output.getAll().lines().filter(line -> line.contains("ERROR"))).hasSize(2);
     }
 
+    // events that cause a problem again after it was dismissed; the worker repeats none of these by itself
+
+    @Test
+    void aDismissedClashIsReportedAnewWithTheNextLink(final CapturedOutput output) {
+        ledger.link("s", "c1", "crm", "77");
+        ledger.link("s", "c1", "erp", "88");
+        ledger.link("s", "c2", "crm", "77");
+        ledger.dismiss(ledger.problems().getFirst());
+
+        ledger.link("s", "c2", "crm", "77");
+        ledger.link("s", "c2", "crm", "77");
+
+        assertThat(ledger.problems()).extracting(Problem::reference).containsExactly("c2");
+        assertThat(changes()).as("one before and one after it was dismissed").hasSize(2);
+        assertThat(output.getAll().lines().filter(line -> line.contains("ERROR"))).hasSize(2);
+    }
+
+    @Test
+    void aDismissedExcessIsReportedAnewWithTheNextRefundButNotWithTheSame(final CapturedOutput output) {
+        buy(3);
+        refund("r1", 5);
+        ledger.dismiss(ledger.problems().getFirst());
+
+        refund("r1", 5);
+        buy(3);
+        assertThat(ledger.problems()).isEmpty();
+
+        refund("r2", 1);
+        assertThat(ledger.problems()).extracting(Problem::reason).containsExactly("refund exceeds purchase");
+        assertThat(output.getAll().lines().filter(line -> line.contains("ERROR"))).hasSize(2);
+    }
+
     /** Its reference is masked, but whoever knows the real one finds it. */
     @Test
     void aProblemIsFoundByItsRealReference() {

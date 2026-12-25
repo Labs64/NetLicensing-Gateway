@@ -37,6 +37,7 @@ import org.springframework.dao.CannotAcquireLockException;
 import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.dao.QueryTimeoutException;
+import org.springframework.dao.TransientDataAccessException;
 import org.springframework.jdbc.UncategorizedSQLException;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
@@ -564,6 +565,108 @@ abstract class InboxTest {
         });
 
         assertThat(states()).containsExactly("purchase-o1-a NEW", "purchase-o2-a APPLIED");
+    }
+
+    // an operator dismisses an event that the worker is trying
+
+    @Test
+    void anEventDismissedRightAfterItsAttemptFailedIsNotReportedAgain() {
+        final boolean[] lastAttempt = { false };
+        final boolean[] dismissNow = { false };
+        final JavaSource source = new JavaSource((event, writer) -> {
+            dismissNow[0] = lastAttempt[0];
+            throw new UncategorizedSQLException("task", "sql", new SQLException("secret"));
+        });
+        final Inbox operator = new ExampleInbox(database, "", source).inbox;
+        final DataSource storage = new DelegatingDataSource(database) {
+            /** The first one after the failure is there to record it: the dismissal comes just before. */
+            @Override
+            public Connection getConnection() throws SQLException {
+                if (dismissNow[0]) {
+                    dismissNow[0] = false;
+                    assertThat(CompletableFuture.supplyAsync(
+                            () -> operator.dismiss(operator.find("e1").getFirst())).join()).isTrue();
+                }
+                return super.getConnection();
+            }
+        };
+        final Inbox worker = new ExampleInbox(storage, "", source).inbox;
+        worker.save(source, List.of(known("e1")));
+        for (int round = 1; round <= 5; round++) {
+            while (worker.applyNext()) {
+                // until the end of the round
+            }
+        }
+
+        nextAttemptIsNow();
+        lastAttempt[0] = true;
+        worker.applyNext();
+
+        assertDismissed();
+    }
+
+    /** Its lock may be that of an operator who is dismissing it. */
+    @Test
+    void anEventWhoseAttemptEndsDuringItsDismissalIsNotReportedAgain() {
+        final ExampleInbox gateway = waiting(new boolean[] { true });
+        nextAttemptIsNow();
+
+        new TransactionTemplate(new DataSourceTransactionManager(database)).executeWithoutResult(status -> {
+            jdbc.sql("SELECT id FROM event WHERE event_id = 'e1' FOR UPDATE").query(Long.class).single();
+            CompletableFuture.runAsync(gateway::applyAll).join();
+            assertThat(gateway.inbox.dismiss(gateway.inbox.find("e1").getFirst())).isTrue();
+        });
+
+        assertDismissed();
+    }
+
+    @Test
+    void anEventWhoseDismissalIsNotCommittedYetIsNotReportedAgain() {
+        final ExampleInbox gateway = waiting(new boolean[] { true });
+        nextAttemptIsNow();
+
+        new TransactionTemplate(new DataSourceTransactionManager(database)).executeWithoutResult(status -> {
+            assertThat(gateway.inbox.dismiss(gateway.inbox.find("e1").getFirst())).isTrue();
+            // the lock ends this attempt, and the next round would try again
+            assertThatThrownBy(() -> CompletableFuture.runAsync(gateway::applyAll).join())
+                    .hasCauseInstanceOf(TransientDataAccessException.class);
+        });
+        gateway.applyAll();
+
+        assertDismissed();
+    }
+
+    private void assertDismissed() {
+        assertThat(states()).containsExactly("e1 DISMISSED");
+        assertThat(ledger.problems()).isEmpty();
+        assertThat(count("event_retry")).isZero();
+        assertThat(count("change_log")).isEqualTo(1);
+    }
+
+    // dismissed problems of events that were applied
+
+    @Test
+    void aDismissedClashIsReportedAnewByTheNextEventButNotByTheSameOne() {
+        final JavaSource source = new JavaSource((event, writer) -> {
+            writer.link("java", "owner", "crm", "77");
+            writer.link("java", "c1", "crm", "77");
+        });
+        final ExampleInbox gateway = new ExampleInbox(database, "", source);
+        gateway.inbox.save(source, List.of(known("e1")));
+        gateway.applyAll();
+        ledger.dismiss(ledger.problems().getFirst());
+
+        gateway.inbox.save(source, List.of(known("e1")));
+        gateway.inbox.retryAll();
+        gateway.inbox.retryFailed();
+        gateway.applyAll();
+        assertThat(ledger.problems()).isEmpty();
+        assertThat(count("change_log")).isEqualTo(1);
+
+        gateway.inbox.save(source, List.of(known("e2")));
+        gateway.applyAll();
+        assertThat(ledger.problems()).extracting(Problem::kind).containsExactly("link");
+        assertThat(count("change_log")).isEqualTo(2);
     }
 
     @Test

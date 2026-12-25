@@ -489,6 +489,20 @@ abstract class CommandsTest {
     }
 
     @Test
+    void aProblemLeftOverFromASettledEventCanBeDismissed() {
+        shop.buy("o1", "a", 1);
+        work();
+        final long row = jdbc.sql("SELECT id FROM event").query(Long.class).single();
+        ledger.report(new Problem("event:" + row, "event", "example", "purchase-o1-a", "cannot be applied"), false);
+
+        assertThat(run("dismiss", "purchase-o1-a")).isZero();
+
+        assertThat(events()).containsExactly("APPLIED");
+        assertThat(ledger.problems()).isEmpty();
+        assertThat(run("dismiss", "purchase-o1-a")).isEqualTo(1);
+    }
+
+    @Test
     void aDismissedDeliveryIsNoLongerReported() {
         final String id = failedDelivery();
 

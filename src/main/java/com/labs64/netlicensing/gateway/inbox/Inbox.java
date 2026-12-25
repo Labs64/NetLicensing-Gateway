@@ -251,9 +251,10 @@ public class Inbox {
 
     /**
      * Settles an event that was reported as a problem, which is one that has failed, whose source is not configured or
-     * that the database keeps refusing. It is never applied then.
+     * that the database keeps refusing. It is never applied then. If the event is settled already, only a problem that
+     * is left over from it is resolved.
      *
-     * @return false if it is none of these
+     * @return false if there was nothing of this to do
      */
     public boolean dismiss(final EventReport event) {
         return transaction.execute(status -> {
@@ -264,9 +265,11 @@ public class Inbox {
                     """).param(event.row()).update() == 1;
             if (dismissed) {
                 jdbc.sql("DELETE FROM event_retry WHERE event_row = ?").param(event.row()).update();
-                ledger.resolve(problemKey(event.row()));
+            } else if (List.of("NEW", "FAILED").contains(jdbc.sql("SELECT state FROM event WHERE id = ?")
+                    .param(event.row()).query(String.class).single())) {
+                return false;
             }
-            return dismissed;
+            return ledger.resolve(problemKey(event.row())) || dismissed;
         });
     }
 
@@ -339,18 +342,29 @@ public class Inbox {
                 && cause.getSQLState().startsWith(LIMIT_EXCEEDED);
     }
 
-    /** Fails in an outage, as nothing can be written then: so that does not count as an attempt. */
+    /**
+     * Fails in an outage, as nothing can be written then: so that does not count as an attempt. An operator may be
+     * dismissing the event. The lock of its attempts makes one wait for the other, as {@link #dismiss} deletes them
+     * before it resolves the problem. The lock of the event would not do: it may be what the attempt has failed on.
+     */
     private void tryAgainLater(final Stored event) {
         transaction.executeWithoutResult(status -> {
-            final int attempts = 1 + jdbc.sql("SELECT attempts FROM event_retry WHERE event_row = ?")
+            final int attempts = 1 + jdbc.sql("SELECT attempts FROM event_retry WHERE event_row = ? FOR UPDATE")
                     .param(event.id()).query(Integer.class).optional().orElse(0);
+            if (!"NEW".equals(jdbc.sql("SELECT state FROM event WHERE id = ?").param(event.id())
+                    .query(String.class).single())) {
+                return;
+            }
             final OffsetDateTime next = attempts < ATTEMPTS_IN_A_ROW ? null
                     : utc(Instant.now().plus(Backoff.delay(attempts - ATTEMPTS_IN_A_ROW + 1)));
-            endRetry(event);
-            jdbc.sql("""
-                    INSERT INTO event_retry (event_row, attempts, next_attempt_at) VALUES (?, ?, ?)
-                    ON CONFLICT DO NOTHING
-                    """).params(event.id(), attempts, next).update();
+            // not deleted and inserted: whoever waits to delete the row would not see the new one
+            if (jdbc.sql("UPDATE event_retry SET attempts = ?, next_attempt_at = ? WHERE event_row = ?")
+                    .params(attempts, next, event.id()).update() == 0) {
+                jdbc.sql("""
+                        INSERT INTO event_retry (event_row, attempts, next_attempt_at) VALUES (?, ?, ?)
+                        ON CONFLICT DO NOTHING
+                        """).params(event.id(), attempts, next).update();
+            }
             if (next != null) {
                 ledger.report(problem(event, "cannot be applied, will be tried again"), true);
             }
