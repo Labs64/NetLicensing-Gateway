@@ -24,7 +24,8 @@ jobs:
 
   image:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
-      - name: Build the image and send sample events
+      - name: Build the image and check it with Docker
         run: ./local/smoke.sh

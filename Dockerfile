@@ -7,7 +7,9 @@ COPY src ./src
 RUN mvn -B -q package -DskipTests && java -Djarmode=tools -jar target/gateway.jar extract --layers --destination /extracted
 
 FROM eclipse-temurin:25-jre-alpine
+# No VOLUME for /data: Docker would create one without a name, and nobody would notice that the real one is missing.
 RUN adduser -S -u 10001 gateway && mkdir /data && chown 10001 /data
+COPY --chmod=755 docker/gateway /usr/local/bin/gateway
 WORKDIR /opt/gateway
 COPY --from=build /extracted/dependencies/ ./
 COPY --from=build /extracted/spring-boot-loader/ ./

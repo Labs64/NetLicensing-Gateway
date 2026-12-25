@@ -1,0 +1,101 @@
+package com.labs64.netlicensing.gateway.config;
+
+import java.io.IOException;
+import java.nio.file.DirectoryStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Map;
+import java.util.TreeMap;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+import org.apache.commons.logging.Log;
+import org.springframework.boot.EnvironmentPostProcessor;
+import org.springframework.boot.SpringApplication;
+import org.springframework.boot.logging.DeferredLogFactory;
+import org.springframework.core.env.ConfigurableEnvironment;
+import org.springframework.core.env.StandardEnvironment;
+import org.springframework.core.env.SystemEnvironmentPropertySource;
+
+/**
+ * Settings from files, as Docker and Kubernetes provide secrets: a file named like an environment variable sets it,
+ * unless the variable is there. Spring's own config tree does not take such names for what is only bound by its name,
+ * such as {@code GATEWAY_TARGETS_MYCRM_URL}. Neither messages nor the log show what is in a file.
+ */
+public class SecretFiles implements EnvironmentPostProcessor {
+
+    static final Path DIRECTORY = Path.of("/run/secrets");
+    /** Spring treats a source as environment variables if its name ends like this. */
+    private static final String SOURCE =
+            "secretFiles-" + StandardEnvironment.SYSTEM_ENVIRONMENT_PROPERTY_SOURCE_NAME;
+    /** Leaves out what else may be there, such as the directories of Kubernetes. */
+    private static final Pattern VARIABLE = Pattern.compile("[A-Z][A-Z0-9_]*");
+    /** The start of a placeholder up to its brace. */
+    private static final Pattern DOLLAR = Pattern.compile("\\\\*\\$(?=\\{)");
+    private static final Pattern LAST_NEWLINE = Pattern.compile("\\r?\\n\\z");
+
+    private final Log log;
+    private final Path directory;
+
+    public SecretFiles(final DeferredLogFactory logs) {
+        this(logs, DIRECTORY);
+    }
+
+    SecretFiles(final DeferredLogFactory logs, final Path directory) {
+        this.log = logs.getLog(SecretFiles.class);
+        this.directory = directory;
+    }
+
+    /** @throws IllegalStateException if a file cannot be read; the message names it */
+    @Override
+    public void postProcessEnvironment(final ConfigurableEnvironment environment,
+            final SpringApplication application) {
+        if (!Files.isDirectory(directory)) {
+            return;
+        }
+        final Map<String, Object> values = read();
+        if (!values.isEmpty()) {
+            log.info("Settings from files in " + directory + ": " + values.keySet());
+            environment.getPropertySources().addAfter(StandardEnvironment.SYSTEM_ENVIRONMENT_PROPERTY_SOURCE_NAME,
+                    new SystemEnvironmentPropertySource(SOURCE, values));
+        }
+    }
+
+    private Map<String, Object> read() {
+        final Map<String, Object> values = new TreeMap<>();
+        try (DirectoryStream<Path> files = Files.newDirectoryStream(directory, SecretFiles::isSetting)) {
+            for (final Path file : files) {
+                final String content = content(file);
+                if (!content.isBlank()) {
+                    values.put(file.getFileName().toString(),
+                            literal(LAST_NEWLINE.matcher(content).replaceFirst("")));
+                }
+            }
+        } catch (final IOException e) {
+            throw new IllegalStateException("Cannot read the directory " + directory, e);
+        }
+        return values;
+    }
+
+    /**
+     * Keeps Spring from replacing what looks like a placeholder, and from showing the value if it cannot: each dollar
+     * sign before a brace becomes the default of a placeholder that nothing sets. An escape character would not do, as
+     * it stays where the brace is never closed.
+     */
+    private static String literal(final String value) {
+        return DOLLAR.matcher(value).replaceAll(start -> Matcher.quoteReplacement("${-:" + start.group() + "}"));
+    }
+
+    private static boolean isSetting(final Path file) {
+        return VARIABLE.matcher(file.getFileName().toString()).matches() && Files.isRegularFile(file);
+    }
+
+    private static String content(final Path file) {
+        try {
+            return Files.readString(file);
+        } catch (final IOException e) {
+            throw new IllegalStateException("Cannot read " + file + " as text. The user of the Gateway, 10001 in the "
+                    + "image, needs the right to read it.", e);
+        }
+    }
+}

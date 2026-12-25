@@ -1,0 +1,9 @@
+#!/bin/sh
+# Commands inside the container: "gateway status" and the like ask the Gateway that runs in it, "gateway check" tries
+# a mapping without one.
+[ "$1" = check ] || set -- ops "$@"
+# they are meant for the Gateway itself, and Java would print them
+unset JAVA_TOOL_OPTIONS JDK_JAVA_OPTIONS _JAVA_OPTIONS
+# a command is over before thorough compilation or a large heap pays off
+exec "${JAVA_HOME:-/opt/java/openjdk}/bin/java" -XX:TieredStopAtLevel=1 -XX:+UseSerialGC -Xms8m -Xmx128m \
+    -XX:-UsePerfData -jar /opt/gateway/gateway.jar "$@"

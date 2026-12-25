@@ -142,7 +142,29 @@ class RestartTest {
         assertThat(log()).doesNotContain("ERROR", "Exception");
     }
 
+    @Test
+    void aSecondGatewayOnTheSameDataDirectoryStopsWithAMessage() throws Exception {
+        start();
+        final Process first = process;
+        try {
+            launch();
+
+            assertThat(process.waitFor(60, TimeUnit.SECONDS)).as("stopped by itself").isTrue();
+            assertThat(process.exitValue()).isNotZero();
+            assertThat(log()).contains("Another Gateway uses the data directory " + dataDir);
+            assertThat(first.isAlive()).isTrue();
+        } finally {
+            first.destroyForcibly().waitFor();
+        }
+    }
+
     private void start() throws IOException {
+        launch();
+        await().atMost(LONG).until(() -> !process.isAlive() || PORT.matcher(log()).find());
+        assertThat(process.isAlive()).as(log()).isTrue();
+    }
+
+    private void launch() throws IOException {
         log = Files.createTempFile(logs, "gateway", ".log");
         final ProcessBuilder builder = new ProcessBuilder(
                 Path.of(System.getProperty("java.home"), "bin", "java").toString(),
@@ -153,8 +175,6 @@ class RestartTest {
                 "--gateway.sources.example.product-number=P1", "--gateway.sources.example.products=pro=E1");
         builder.environment().put("CLASSPATH", System.getProperty("java.class.path"));
         process = builder.redirectErrorStream(true).redirectOutput(log.toFile()).start();
-        await().atMost(LONG).until(() -> !process.isAlive() || PORT.matcher(log()).find());
-        assertThat(process.isAlive()).as(log()).isTrue();
     }
 
     private Path socket() {

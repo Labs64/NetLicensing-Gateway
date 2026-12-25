@@ -1,0 +1,182 @@
+package com.labs64.netlicensing.gateway.config;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assumptions.assumeThat;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
+import java.util.HashMap;
+import java.util.Map;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.boot.EnvironmentPostProcessor;
+import org.springframework.boot.context.config.ConfigDataEnvironmentPostProcessor;
+import org.springframework.boot.context.properties.bind.Binder;
+import org.springframework.boot.logging.DeferredLogFactory;
+import org.springframework.boot.logging.DeferredLogs;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
+import org.springframework.core.env.ConfigurableEnvironment;
+import org.springframework.core.env.StandardEnvironment;
+import org.springframework.core.env.SystemEnvironmentPropertySource;
+import org.springframework.core.io.support.SpringFactoriesLoader;
+
+@ExtendWith(OutputCaptureExtension.class)
+class SecretFilesTest {
+
+    @TempDir
+    private Path dir;
+
+    private final Map<String, Object> variables = new HashMap<>();
+
+    /** What the application sees: the variables, the files and application.yml. */
+    private ConfigurableEnvironment environment(final Path files) {
+        final StandardEnvironment environment = new StandardEnvironment();
+        final String name = StandardEnvironment.SYSTEM_ENVIRONMENT_PROPERTY_SOURCE_NAME;
+        environment.getPropertySources().replace(name, new SystemEnvironmentPropertySource(name, variables));
+        final DeferredLogs logs = new DeferredLogs();
+        new SecretFiles(logs, files).postProcessEnvironment(environment, null);
+        logs.switchOverAll();
+        ConfigDataEnvironmentPostProcessor.applyTo(environment);
+        return environment;
+    }
+
+    private String setting(final String name) {
+        return environment(dir).getProperty(name);
+    }
+
+    private GatewayProperties properties() {
+        return Binder.get(environment(dir)).bind("gateway", GatewayProperties.class).get();
+    }
+
+    private void file(final String name, final String content) throws IOException {
+        Files.writeString(dir.resolve(name), content);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = { "", "\n", "\r\n" })
+    void aFileNamedLikeAVariableSetsIt(final String end) throws IOException {
+        file("NETLICENSING_API_KEY", "key-1" + end);
+        file("GATEWAY_DATABASE_PASSWORD", " p w\n" + end);
+
+        assertThat(setting("gateway.netlicensing.api-key")).isEqualTo("key-1");
+        assertThat(setting("gateway.database.password")).as("only the last newline is not part of it")
+                .isEqualTo(end.isEmpty() ? " p w" : " p w\n");
+    }
+
+    /** These are in no placeholder of application.yml, only their names say what they set. */
+    @Test
+    void aFileSetsWhatIsOnlyBoundByItsName() throws IOException {
+        file("GATEWAY_TARGETS_MYCRM_URL", "https://crm.test/hook\n");
+        file("GATEWAY_TARGETS_MYCRM_SECRET", "t\n");
+        file("GATEWAY_SOURCES_MYSHOP_SECRET", "s\n");
+        file("GATEWAY_SOURCES_MYSHOP_PRODUCTNUMBER", "P9\n");
+
+        assertThat(properties().targets().get("mycrm"))
+                .isEqualTo(new GatewayProperties.Target("https://crm.test/hook", "t"));
+        assertThat(properties().sources().get("myshop").secret()).isEqualTo("s");
+        assertThat(properties().sources().get("myshop").productNumber()).isEqualTo("P9");
+    }
+
+    @Test
+    void aVariableWinsOverAFile() throws IOException {
+        variables.put("NETLICENSING_API_KEY", "variable");
+        variables.put("GATEWAY_TARGETS_MYCRM_SECRET", "variable");
+        file("NETLICENSING_API_KEY", "file");
+        file("GATEWAY_TARGETS_MYCRM_SECRET", "file");
+        file("GATEWAY_TARGETS_MYCRM_URL", "https://crm.test");
+
+        assertThat(setting("gateway.netlicensing.api-key")).isEqualTo("variable");
+        assertThat(properties().targets().get("mycrm"))
+                .isEqualTo(new GatewayProperties.Target("https://crm.test", "variable"));
+    }
+
+    /** Spring would otherwise replace parts of a password, or show it in the message that it cannot. */
+    @ParameterizedTest
+    @ValueSource(strings = { "a${b}c", "a${b:x}c", "${", "a\\b${c}", "a\\${b}", "#{1 + 1}", "a:b\\:c$}", "a${b}c${d",
+            "${a${b}\\${c:d}}", "{\\${\\\\a${}", "$${a}$" })
+    void aValueIsTakenAsItIs(final String value) throws IOException {
+        file("GATEWAY_DATABASE_PASSWORD", value);
+        file("GATEWAY_TARGETS_MYCRM_SECRET", value);
+
+        assertThat(setting("gateway.database.password")).isEqualTo(value);
+        assertThat(properties().targets().get("mycrm").secret()).isEqualTo(value);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = { "", "\n", " \r\n\t" })
+    void aBlankFileCountsAsNotSet(final String blank) throws IOException {
+        file("GATEWAY_EVENT_RETENTION", blank);
+
+        assertThat(setting("gateway.event-retention")).isEqualTo("30");
+    }
+
+    @Test
+    void withoutTheDirectoryNothingChanges() throws IOException {
+        variables.put("NETLICENSING_API_KEY", "variable");
+
+        assertThat(environment(dir.resolve("missing")).getProperty("gateway.netlicensing.api-key"))
+                .isEqualTo("variable");
+        assertThat(environment(Files.createFile(dir.resolve("file"))).getProperty("gateway.netlicensing.api-key"))
+                .isEqualTo("variable");
+    }
+
+    /** Kubernetes links each file to one in a directory that it replaces as a whole. */
+    @Test
+    void linksAndOtherFilesAreNoTrouble() throws IOException {
+        final Path version = Files.createDirectories(dir.resolve("..2026_12_25"));
+        Files.writeString(version.resolve("NETLICENSING_API_KEY"), "key-1\n");
+        Files.createSymbolicLink(dir.resolve("..data"), Path.of("..2026_12_25"));
+        Files.createSymbolicLink(dir.resolve("NETLICENSING_API_KEY"), Path.of("..data/NETLICENSING_API_KEY"));
+        Files.createSymbolicLink(dir.resolve("SHOP_SECRET"), Path.of("gone"));
+        Files.createDirectories(dir.resolve("kubernetes.io/serviceaccount"));
+        Files.createDirectory(dir.resolve("WEBHOOK_SECRET"));
+        Files.write(dir.resolve("key.p12"), new byte[] { -1, -2 });
+
+        assertThat(setting("gateway.netlicensing.api-key")).isEqualTo("key-1");
+        assertThat(setting("gateway.sources.shop.secret")).isEmpty();
+        assertThat(setting("gateway.targets.webhook.secret")).isEmpty();
+    }
+
+    /** Many secret files belong to root, while the Gateway runs as another user. */
+    @Test
+    void aFileThatCannotBeReadStopsTheStart() throws IOException {
+        final Path file = Files.createFile(dir.resolve("NETLICENSING_API_KEY"),
+                PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("---------")));
+        assumeThat(Files.isReadable(file)).as("run as root").isFalse();
+
+        assertThatThrownBy(() -> environment(dir)).isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("Cannot read " + file);
+    }
+
+    @Test
+    void namesAreLoggedAndValuesAreNot(final CapturedOutput output) throws IOException {
+        file("NETLICENSING_API_KEY", "private-1");
+        Files.write(dir.resolve("SHOP_SECRET"), new byte[] { 'p', 'r', 'i', 'v', 'a', 't', 'e', -1 });
+        assertThatThrownBy(() -> environment(dir)).hasMessageContaining("SHOP_SECRET")
+                .hasStackTraceContaining("SHOP_SECRET")
+                .satisfies(e -> assertThat(e.toString() + e.getCause()).doesNotContain("private"));
+
+        Files.delete(dir.resolve("SHOP_SECRET"));
+        final ConfigurableEnvironment environment = environment(dir);
+
+        assertThat(output.getAll()).contains("NETLICENSING_API_KEY").doesNotContain("private");
+        assertThat(environment.getPropertySources().toString()).doesNotContain("private");
+    }
+
+    @Test
+    void theApplicationUsesIt() {
+        assertThat(SpringFactoriesLoader.forDefaultResourceLocation().load(EnvironmentPostProcessor.class,
+                SpringFactoriesLoader.ArgumentResolver.of(
+                        DeferredLogFactory.class, new DeferredLogs())))
+                .hasAtLeastOneElementOfType(SecretFiles.class);
+        assertThat(SecretFiles.DIRECTORY).isEqualTo(Path.of("/run/secrets"));
+    }
+}

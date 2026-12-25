@@ -29,6 +29,9 @@ public class Housekeeping {
     /** @param retentionDays how long to keep the content of applied events, and delivered changes */
     public Housekeeping(final Inbox inbox, final Ledger ledger, final Outbox outbox,
             @Value("${gateway.event-retention}") final int retentionDays) {
+        if (retentionDays < 1) {
+            throw new IllegalArgumentException("GATEWAY_EVENT_RETENTION must be at least 1 day");
+        }
         this.inbox = inbox;
         this.ledger = ledger;
         this.outbox = outbox;

@@ -1,10 +1,13 @@
 # Local sandbox: the gateway next to a fake NetLicensing API, for trying and testing on your machine.
 # The secrets here are public dummies, so none of them can be overridden. To run against a real
 # NetLicensing account, use "docker run" with your own settings (see README).
+# The volume keeps what was bought when the containers are replaced; "docker compose down -v" deletes it.
 services:
   gateway:
     build: .
-    image: netlicensing-gateway:local
+    image: ${GATEWAY_IMAGE:-netlicensing-gateway:local}
+    # what is cut off is done again after the next start; this only avoids that
+    stop_grace_period: 90s
     ports:
       - "127.0.0.1:${GATEWAY_PORT:-8080}:8080"
     environment:
@@ -26,6 +29,8 @@ services:
       BILLING_PRODUCT_NUMBER: P001
       BILLING_PRODUCTS: pro-monthly=E002
       BILLING_IGNORED_PRODUCTS: ""
+    volumes:
+      - gateway-data:/data
     depends_on:
       - netlicensing
 
@@ -36,3 +41,6 @@ services:
       - "127.0.0.1:${FAKE_PORT:-8089}:8080"
     volumes:
       - ./local/wiremock:/home/wiremock:ro
+
+volumes:
+  gateway-data:

@@ -6,7 +6,7 @@ the log, as an `attention.needed` change for your [targets](target-format.md), a
 They ask the running Gateway, so run them inside its container:
 
 ```bash
-docker exec <container> java -jar gateway.jar ops status
+docker exec <container> gateway status
 ```
 
 | Command | Shows or does |
@@ -42,6 +42,45 @@ docker exec <container> java -jar gateway.jar ops status
   quiet while the reason is the same. Anything else is also reported again when another event causes it, such as one
   more refund that exceeds the purchase.
 
-The commands use the Unix socket `/tmp/gateway.sock`, which only the user of the Gateway can open. Set
-`GATEWAY_OPS_SOCKET` in the container to move it. If it cannot be created, for example because `/tmp` is read-only, the
-Gateway logs a warning and runs without the commands.
+The commands use the Unix socket `/tmp/gateway.sock`, which only the user of the Gateway and root can open. Set the
+environment variable `GATEWAY_OPS_SOCKET` of the container to move it. If it cannot be created, for example because
+`/tmp` is read-only, the Gateway logs a warning and runs without the commands.
+
+`gateway check` tries a mapping file on a sample. It needs no running Gateway, only the image:
+
+```bash
+docker run --rm -v "$PWD:/work" --entrypoint gateway <image> check /work/myshop.yaml /work/sample.json
+```
+
+## Storage
+
+What was bought and which licenses exist is kept in one of two places:
+
+- **A volume on `/data`**, for one container. A second one on the same volume stops with a message. A directory of the
+  host works too if user 10001 can write to it. Without a volume the Gateway starts with a warning, and its history is
+  gone with the container.
+- **PostgreSQL**, for any number of containers: `GATEWAY_DATABASE_URL` (`jdbc:postgresql://host/database`),
+  `GATEWAY_DATABASE_USER` and `GATEWAY_DATABASE_PASSWORD`. `/data` is not used then.
+
+The content of events is deleted `GATEWAY_EVENT_RETENTION` days after they were applied: 30 by default, at least 1.
+
+## Secrets from files
+
+A file in `/run/secrets` that is named like an environment variable sets it, for example `NETLICENSING_API_KEY` or
+`GATEWAY_TARGETS_MYCRM_SECRET`. That is where Docker puts secrets; in Kubernetes, mount a secret there.
+
+- An environment variable wins over a file, also an empty one.
+- One newline at the end is not part of the value. A file with nothing but white space counts as not set.
+- User 10001 must be able to read the file, otherwise the Gateway does not start.
+- The log names the files that are used, never what is in them.
+- `GATEWAY_OPS_SOCKET` has to be a variable, as the commands do not look for files.
+
+## Stopping and read-only containers
+
+A stop waits for the running call to NetLicensing, at most 60 seconds or twice `NETLICENSING_TIMEOUT`, whichever is
+longer. Docker gives a container only 10 seconds by default. A shorter time loses nothing, because work that is cut off
+is safely done again after the next start. To let it finish, start the container with `--stop-timeout 90`.
+
+The Gateway writes to `/data` and `/tmp` only, so it runs with `--read-only --tmpfs /tmp`.
+
+An example for Amazon ECS is in [deploy/ecs](../deploy/ecs/README.md).

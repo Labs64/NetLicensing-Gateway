@@ -4,6 +4,8 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.sql.DriverManager;
+import java.sql.SQLException;
 
 import javax.sql.DataSource;
 
@@ -14,6 +16,7 @@ import org.springframework.boot.flyway.autoconfigure.FlywayConfigurationCustomiz
 import org.springframework.boot.jdbc.DataSourceBuilder;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.core.env.Environment;
 
 import com.zaxxer.hikari.HikariDataSource;
 
@@ -28,14 +31,20 @@ public class StorageConfig {
     public static final String H2_OPTIONS =
             ";MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE;WRITE_DELAY=0;DB_CLOSE_ON_EXIT=FALSE";
 
+    // not with @Value, which takes "#{" in a password for an expression and shows it if that fails
+    private static final String URL = "gateway.database.url";
+    private static final String USER = "gateway.database.user";
+    private static final String PASSWORD = "gateway.database.password";
+
+    /** The error code of H2. */
+    private static final int ALREADY_OPEN = 90020;
+
     private static final Log LOG = LogFactory.getLog(StorageConfig.class);
 
     @Bean
-    DataSource dataSource(@Value("${gateway.database.url}") final String url,
-            @Value("${gateway.database.user}") final String user,
-            @Value("${gateway.database.password}") final String password,
-            @Value("${gateway.data-dir}") final Path dataDir) {
-        return dataSource(url, user, password, dataDir, Path.of("/proc/self/mountinfo"));
+    DataSource dataSource(final Environment settings, @Value("${gateway.data-dir}") final Path dataDir) {
+        return dataSource(settings.getRequiredProperty(URL), settings.getRequiredProperty(USER),
+                settings.getRequiredProperty(PASSWORD), dataDir, Path.of("/proc/self/mountinfo"));
     }
 
     static DataSource dataSource(final String url, final String user, final String password, final Path dataDir,
@@ -46,7 +55,9 @@ public class StorageConfig {
         final Path directory = dataDir.toAbsolutePath();
         requireWritable(directory);
         warnIfNotMounted(directory, mountTable);
-        return DataSourceBuilder.create().url("jdbc:h2:file:" + directory.resolve("gateway") + H2_OPTIONS).build();
+        final String file = "jdbc:h2:file:" + directory.resolve("gateway") + H2_OPTIONS;
+        requireUnused(file, directory);
+        return DataSourceBuilder.create().url(file).build();
     }
 
     /**
@@ -69,12 +80,12 @@ public class StorageConfig {
 
     /** A migration may take longer than anything the Gateway does later, so it gets connections without limits. */
     @Bean
-    FlywayConfigurationCustomizer unlimitedMigration(@Value("${gateway.database.url}") final String url,
-            @Value("${gateway.database.user}") final String user,
-            @Value("${gateway.database.password}") final String password) {
+    FlywayConfigurationCustomizer unlimitedMigration(final Environment settings) {
         return configuration -> {
+            final String url = settings.getRequiredProperty(URL);
             if (!url.isBlank()) {
-                configuration.dataSource(url, user, password);
+                configuration.dataSource(url, settings.getRequiredProperty(USER),
+                        settings.getRequiredProperty(PASSWORD));
             }
         };
     }
@@ -84,7 +95,20 @@ public class StorageConfig {
             Files.delete(Files.createTempFile(directory, "write", ".tmp"));
         } catch (final IOException e) {
             throw new IllegalStateException("Cannot write to the data directory " + directory
-                    + ". Mount a writable volume there, or set GATEWAY_DATABASE_URL.", e);
+                    + ". Mount a volume there that the user of the Gateway, 10001 in the image, can write to, or set "
+                    + "GATEWAY_DATABASE_URL.", e);
+        }
+    }
+
+    /** Only one process can open the built-in database. What the database itself says then is of no help here. */
+    private static void requireUnused(final String url, final Path directory) {
+        try {
+            DriverManager.getConnection(url).close();
+        } catch (final SQLException e) {
+            throw new IllegalStateException(e.getErrorCode() == ALREADY_OPEN
+                    ? "Another Gateway uses the data directory " + directory
+                            + ". Stop it first. To run several, set GATEWAY_DATABASE_URL."
+                    : "Cannot open the database in " + directory, e);
         }
     }
 

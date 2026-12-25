@@ -1,6 +1,7 @@
 package com.labs64.netlicensing.gateway.worker;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -12,6 +13,8 @@ import javax.sql.DataSource;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -70,6 +73,14 @@ abstract class HousekeepingTest {
 
         assertThat(jdbc.sql("SELECT event_id FROM event WHERE content IS NULL").query(String.class).list())
                 .containsExactly("old");
+    }
+
+    /** Zero would delete events before anybody can look into them. */
+    @ParameterizedTest
+    @ValueSource(ints = { 0, -1 })
+    void lessThanADayStopsTheStart(final int days) {
+        assertThatThrownBy(() -> housekeeping(days)).isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("GATEWAY_EVENT_RETENTION must be at least 1 day");
     }
 
     @Test

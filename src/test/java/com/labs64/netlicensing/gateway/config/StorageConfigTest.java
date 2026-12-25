@@ -8,6 +8,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.SQLException;
+import java.util.Map;
 
 import javax.sql.DataSource;
 
@@ -23,6 +24,8 @@ import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.context.ConfigurableApplicationContext;
+import org.springframework.context.annotation.AnnotationConfigApplicationContext;
+import org.springframework.core.env.MapPropertySource;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.jdbc.datasource.SingleConnectionDataSource;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -61,6 +64,20 @@ class StorageConfigTest {
                     .single()).isEqualTo("o1");
         }
         assertThat(dir.resolve("gateway.mv.db")).exists();
+    }
+
+    /** As an expression it would fail the start, with the password in the message. */
+    @Test
+    void aPasswordIsNoExpression() {
+        try (AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext()) {
+            context.getEnvironment().getPropertySources().addFirst(new MapPropertySource("test",
+                    Map.of("gateway.database.url", "jdbc:postgresql://localhost/none", "gateway.database.user", "u",
+                            "gateway.database.password", "a#{1 + 1}b#{c")));
+            context.register(StorageConfig.class);
+            context.refresh();
+
+            assertThat(context.getBean(HikariDataSource.class).getPassword()).isEqualTo("a#{1 + 1}b#{c");
+        }
     }
 
     @Test

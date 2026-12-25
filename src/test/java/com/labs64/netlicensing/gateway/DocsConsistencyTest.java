@@ -19,16 +19,20 @@ import org.springframework.core.env.SystemEnvironmentPropertySource;
 
 import com.labs64.netlicensing.gateway.config.GatewayProperties;
 
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
+
 /** The documentation and local files must not drift from the code. */
 class DocsConsistencyTest {
 
     private static final List<String> DOCS = List.of("README.md", "CONTRIBUTING.md", "AGENTS.md",
             "docs/mapping-format.md", "docs/target-format.md", "docs/operations.md",
+            "deploy/ecs/README.md",
             ".claude/skills/gateway-add-source/SKILL.md",
             ".claude/skills/gateway-setup/SKILL.md", ".claude/skills/gateway-troubleshoot/SKILL.md");
 
     private static final Pattern REPO_PATH = Pattern.compile(
-            "(?<![\\w/.-])((?:src|local|samples|schema|docs|\\.claude|\\.github)/[\\w./-]*[\\w-])");
+            "(?<![\\w/.-])((?:src|local|deploy|docker|samples|schema|docs|\\.claude|\\.github)/[\\w./-]*[\\w-])");
 
     private static final Pattern VARIABLE = Pattern.compile(
             "\\b((?:NETLICENSING|FASTSPRING|EXAMPLE|SHOP|BILLING|WEBHOOK|GATEWAY)_[A-Z_]*[A-Z])\\b");
@@ -67,6 +71,23 @@ class DocsConsistencyTest {
             }
         }
         assertThat(unknown).isEmpty();
+    }
+
+    /** It cannot be deployed here, so at least it is JSON, has settings that exist and names nothing real. */
+    @Test
+    void theEcsExampleIsUsable() throws IOException {
+        final String text = read("deploy/ecs/task-definition.json");
+        final JsonNode container = JsonMapper.builder().build().readTree(text).get("containerDefinitions").get(0);
+        final String known = read("src/main/resources/application.yml");
+
+        for (final String kind : List.of("environment", "secrets")) {
+            assertThat(container.get(kind)).as(kind).isNotEmpty().allSatisfy(
+                    variable -> assertThat(known).contains("${" + variable.get("name").asString() + ":"));
+        }
+        assertThat(container.get("secrets"))
+                .allSatisfy(secret -> assertThat(secret.get("valueFrom").asString()).startsWith("<SECRET_ARN>:"));
+        assertThat(container.get("stopTimeout").asInt()).as("what Fargate allows").isBetween(60, 120);
+        assertThat(text + read("deploy/ecs/README.md")).doesNotContainPattern("[0-9]{12}|[a-z]{2}-[a-z]+-[0-9]");
     }
 
     @Test
