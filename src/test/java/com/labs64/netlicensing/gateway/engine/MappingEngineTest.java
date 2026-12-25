@@ -17,6 +17,7 @@ import org.springframework.boot.test.system.OutputCaptureExtension;
 import com.labs64.netlicensing.gateway.config.SourceRuntime;
 import com.labs64.netlicensing.gateway.licensing.Account;
 import com.labs64.netlicensing.gateway.mapping.MappingLoader;
+import com.labs64.netlicensing.gateway.support.SafeLog;
 
 @ExtendWith(OutputCaptureExtension.class)
 class MappingEngineTest {

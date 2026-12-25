@@ -1,6 +1,6 @@
 package com.labs64.netlicensing.gateway.web;
 
-import static com.labs64.netlicensing.gateway.engine.SafeLog.mask;
+import static com.labs64.netlicensing.gateway.support.SafeLog.mask;
 
 import java.io.IOException;
 import java.util.ArrayList;

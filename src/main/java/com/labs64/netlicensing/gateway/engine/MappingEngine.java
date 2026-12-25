@@ -1,6 +1,6 @@
 package com.labs64.netlicensing.gateway.engine;
 
-import static com.labs64.netlicensing.gateway.engine.SafeLog.mask;
+import static com.labs64.netlicensing.gateway.support.SafeLog.mask;
 
 import java.math.BigDecimal;
 import java.util.ArrayList;

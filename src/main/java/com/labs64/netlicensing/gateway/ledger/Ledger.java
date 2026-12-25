@@ -1,0 +1,478 @@
+package com.labs64.netlicensing.gateway.ledger;
+
+import static com.labs64.netlicensing.gateway.support.SafeLog.mask;
+
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.time.Instant;
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
+import java.time.temporal.ChronoUnit;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.TreeMap;
+import java.util.UUID;
+
+import javax.sql.DataSource;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.stereotype.Component;
+import org.springframework.transaction.support.TransactionTemplate;
+
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.json.JsonMapper;
+
+/**
+ * What was bought and revoked, which licenses exist, and what other systems will hear about. Every public method is one
+ * transaction, or part of the caller's.
+ */
+@Component
+public class Ledger implements LedgerWriter {
+
+    private static final Logger LOG = LoggerFactory.getLogger(Ledger.class);
+    private static final TypeReference<LinkedHashMap<String, String>> TEXTS = new TypeReference<>() {
+    };
+    private static final String OWED = """
+            SELECT CASE WHEN EXISTS (SELECT 1 FROM revocation r
+                                     WHERE r.source = g.source AND r.grant_number = g.number AND r.units IS NULL) THEN 0
+                        ELSE GREATEST(0, g.bought - COALESCE((SELECT SUM(r.units) FROM revocation r
+                                     WHERE r.source = g.source AND r.grant_number = g.number), 0)) END
+            FROM license_grant g WHERE g.id = :id
+            """;
+
+    private final JsonMapper json = JsonMapper.builder().build();
+    private final JdbcClient jdbc;
+    private final TransactionTemplate transaction;
+
+    public Ledger(final DataSource dataSource) {
+        this.jdbc = JdbcClient.create(dataSource);
+        this.transaction = new TransactionTemplate(new DataSourceTransactionManager(dataSource));
+    }
+
+    /** The same operations, remembering which grants the event touched. */
+    public LedgerWriter forEvent(final long eventRow) {
+        return new EventWriter(eventRow);
+    }
+
+    // what events record
+
+    @Override
+    public void customer(final String source, final String productNumber, final String number, final String alias,
+            final Map<String, String> properties) {
+        transaction.executeWithoutResult(status -> {
+            final Map<String, String> known = lockCustomer(source, number);
+            jdbc.sql("""
+                    UPDATE customer SET product_number = COALESCE(product_number, :product),
+                        alias = CASE WHEN synced THEN NULL ELSE COALESCE(:alias, alias) END
+                    WHERE source = :source AND number = :number
+                    """).param("product", productNumber).param("alias", alias)
+                    .param("source", source).param("number", number).update();
+            final Map<String, String> merged = new LinkedHashMap<>(known);
+            properties.forEach(merged::putIfAbsent);
+            storeProperties(source, number, known, merged);
+        });
+    }
+
+    @Override
+    public void setProperty(final String source, final String number, final String name, final String value) {
+        transaction.executeWithoutResult(status -> {
+            final Map<String, String> known = lockCustomer(source, number);
+            final Map<String, String> merged = new LinkedHashMap<>(known);
+            merged.put(name, value);
+            storeProperties(source, number, known, merged);
+        });
+    }
+
+    @Override
+    public boolean link(final String source, final String number, final String system, final String externalId) {
+        return transaction.execute(status -> {
+            lockCustomer(source, number);
+            final String key = "link:" + source + ":" + number + ":" + system;
+            final String current = jdbc.sql("""
+                    SELECT external_id FROM customer_link
+                    WHERE source = :source AND customer_number = :number AND system = :system
+                    """).param("source", source).param("number", number).param("system", system)
+                    .query(String.class).optional().orElse(null);
+            if (current != null) {
+                jdbc.sql("""
+                        DELETE FROM customer_link
+                        WHERE source = :source AND customer_number = :number AND system = :system
+                        """).param("source", source).param("number", number).param("system", system).update();
+            }
+            if (insertLink(source, number, system, externalId)) {
+                resolve(key);
+                return true;
+            }
+            if (current != null) {
+                insertLink(source, number, system, current);
+            }
+            // without the id, which may be anything the source sent
+            report(new Problem(key, "link", source, number, "link belongs to another customer"), true);
+            return false;
+        });
+    }
+
+    @Override
+    public boolean claim(final String source, final String key, final String by) {
+        return transaction.execute(status -> {
+            jdbc.sql("INSERT INTO claim (source, claim_key, claimed_by) VALUES (?, ?, ?) ON CONFLICT DO NOTHING")
+                    .params(source, key, by).update();
+            return jdbc.sql("SELECT claimed_by FROM claim WHERE source = ? AND claim_key = ?").params(source, key)
+                    .query(String.class).single().equals(by);
+        });
+    }
+
+    @Override
+    public void grant(final GrantRequest request) {
+        transaction.executeWithoutResult(status -> {
+            final boolean changed = jdbc.sql("""
+                    INSERT INTO license_grant (source, number, customer_number, product, template, properties, bought,
+                        suffixed)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING
+                    """).params(request.source(), request.number(), request.customer(), request.product(),
+                            request.template(), json.writeValueAsString(request.properties()), request.bought(),
+                            request.suffixed())
+                    .update() == 1
+                    // a grant without suffixes has one license number, so it can never have a second unit
+                    || jdbc.sql("""
+                            UPDATE license_grant SET bought = :bought, dirty = TRUE, next_attempt_at = NULL
+                            WHERE source = :source AND number = :number AND bought < :bought AND suffixed
+                            """).param("bought", request.bought()).param("source", request.source())
+                            .param("number", request.number()).update() == 1;
+            if (changed) {
+                checkExcess(request.source(), request.number());
+            }
+        });
+    }
+
+    @Override
+    public void revoke(final RevocationRequest request) {
+        transaction.executeWithoutResult(status -> {
+            final String reason = request.reason() == null ? "" : request.reason();
+            // the grant first, as in unitFoundInactive, so that the two cannot block each other
+            final boolean bought = lockGrant(request.source(), request.grantNumber()).isPresent();
+            final boolean changed = jdbc.sql("""
+                    INSERT INTO revocation (source, grant_number, product, reason, units, report, match_group)
+                    VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING
+                    """).params(request.source(), request.grantNumber(), request.product(), reason, request.units(),
+                            request.report().name(), request.matchGroup())
+                    .update() == 1
+                    || raise(request.source(), request.grantNumber(), reason, request.units());
+            if (changed && bought) {
+                jdbc.sql("""
+                        UPDATE license_grant SET dirty = TRUE, next_attempt_at = NULL WHERE source = ? AND number = ?
+                        """).params(request.source(), request.grantNumber()).update();
+                checkExcess(request.source(), request.grantNumber());
+            }
+        });
+    }
+
+    // what the sync reads and records
+
+    /** Grants to bring in line with NetLicensing, oldest first. */
+    public List<Grant> dueGrants(final Instant now, final int limit) {
+        return jdbc.sql("""
+                SELECT * FROM license_grant
+                WHERE dirty AND (next_attempt_at IS NULL OR next_attempt_at <= :now) ORDER BY id LIMIT :limit
+                """).param("now", utc(now)).param("limit", limit).query(this::readGrant).list();
+    }
+
+    /** How many units the customer should have now, whatever the ledger said when the grant was read. */
+    public int owed(final Grant grant) {
+        return jdbc.sql(OWED).param("id", grant.id()).query(Integer.class).single();
+    }
+
+    public Map<Integer, UnitState> units(final Grant grant) {
+        final Map<Integer, UnitState> units = new TreeMap<>();
+        jdbc.sql("SELECT n, state FROM license_unit WHERE grant_id = ?").param(grant.id())
+                .query(row -> {
+                    units.put(row.getInt("n"), UnitState.valueOf(row.getString("state")));
+                });
+        return units;
+    }
+
+    public void unitCreated(final Grant grant, final int n) {
+        transaction.executeWithoutResult(status -> {
+            if (insertUnit(grant, n, UnitState.ACTIVE, null)) {
+                record(licenseChange("license.created", grant, n, null));
+            }
+        });
+    }
+
+    /** Does nothing unless the unit is active. */
+    public void unitDeactivated(final Grant grant, final int n, final String reason) {
+        transaction.executeWithoutResult(status -> {
+            final String stored = reason == null ? "" : reason;
+            if (deactivateUnit(grant, n, stored)) {
+                record(licenseChange("license.deactivated", grant, n, stored.isEmpty() ? null : stored));
+            }
+        });
+    }
+
+    /**
+     * NetLicensing says the license exists and is inactive. Its reason counts as a revocation, so that the unit is
+     * neither replaced nor refunded twice. Nobody is told: it did not happen now.
+     */
+    public void unitFoundInactive(final Grant grant, final int n, final String reason) {
+        transaction.executeWithoutResult(status -> {
+            final String known = reason == null || reason.isBlank() ? "inactive" : reason;
+            // units recorded at the same moment must see each other in the count below
+            lockGrant(grant.source(), grant.number());
+            if (!insertUnit(grant, n, UnitState.INACTIVE, known) && !deactivateUnit(grant, n, known)) {
+                return;
+            }
+            final int inactive = jdbc.sql("""
+                    SELECT COUNT(*) FROM license_unit WHERE grant_id = ? AND state = 'INACTIVE' AND reason = ?
+                    """).params(grant.id(), known).query(Integer.class).single();
+            if (jdbc.sql("""
+                    INSERT INTO revocation (source, grant_number, product, reason, units, report)
+                    VALUES (?, ?, ?, ?, ?, 'NEVER') ON CONFLICT DO NOTHING
+                    """).params(grant.source(), grant.number(), grant.product(), known, inactive).update() == 0) {
+                raise(grant.source(), grant.number(), known, inactive);
+            }
+        });
+    }
+
+    /** The first revocation that has not yet deactivated all its units; empty if it has no reason or there is none. */
+    public String reasonFor(final Grant grant) {
+        return jdbc.sql("""
+                SELECT r.reason FROM revocation r
+                WHERE r.source = :source AND r.grant_number = :number AND (r.units IS NULL OR r.units >
+                    (SELECT COUNT(*) FROM license_unit u
+                     WHERE u.grant_id = :id AND u.state = 'INACTIVE' AND u.reason = r.reason))
+                ORDER BY r.id LIMIT 1
+                """).param("source", grant.source()).param("number", grant.number()).param("id", grant.id())
+                .query(String.class).optional().orElse("");
+    }
+
+    /** Nothing is left to do, unless a purchase or a revocation came in meanwhile: then the grant stays due. */
+    public void synced(final Grant grant) {
+        transaction.executeWithoutResult(status -> {
+            final int bought = lockGrant(grant.source(), grant.number()).orElseThrow();
+            final int owed = owed(grant);
+            final Map<Integer, UnitState> units = units(grant);
+            final long active = units.values().stream().filter(state -> state == UnitState.ACTIVE).count();
+            final boolean done = active == owed || active < owed && units.size() >= bought;
+            jdbc.sql("""
+                    UPDATE license_grant SET dirty = ?, attempts = 0, next_attempt_at = NULL, last_error = NULL
+                    WHERE id = ?
+                    """).params(!done, grant.id()).update();
+        });
+    }
+
+    /** @param error a reason code, never the message of an exception */
+    public void syncFailed(final Grant grant, final String error, final Instant next) {
+        jdbc.sql("""
+                UPDATE license_grant SET attempts = attempts + 1, last_error = ?, next_attempt_at = ?
+                WHERE id = ? AND dirty
+                """).params(error, utc(next), grant.id()).update();
+    }
+
+    // problems
+
+    /**
+     * Does nothing while the problem is already known.
+     *
+     * @param announce whether other systems hear about it
+     */
+    public void report(final Problem problem, final boolean announce) {
+        transaction.executeWithoutResult(status -> {
+            final Instant now = now();
+            if (jdbc.sql("""
+                    INSERT INTO problem (problem_key, kind, source, reference, reason, since)
+                    VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING
+                    """).params(problem.key(), problem.kind(), problem.source(), problem.reference(),
+                            problem.reason(), utc(now)).update() == 0) {
+                return;
+            }
+            LOG.error("source={} kind={} reference={} reason={}", problem.source(), problem.kind(),
+                    mask(problem.reference()), mask(problem.reason()));
+            if (announce) {
+                record(new Change(UUID.randomUUID().toString(), "attention.needed", 1, now, problem.source(), null,
+                        null, null, null, null, problem.reason(), problem.reference()));
+            }
+        });
+    }
+
+    public void resolve(final String problemKey) {
+        jdbc.sql("DELETE FROM problem WHERE problem_key = ?").param(problemKey).update();
+    }
+
+    /** Those not dismissed, oldest first. */
+    public List<Problem> problems() {
+        return jdbc.sql("""
+                SELECT problem_key, kind, source, reference, reason FROM problem
+                WHERE NOT dismissed ORDER BY since, problem_key
+                """).query((row, index) -> new Problem(row.getString(1), row.getString(2), row.getString(3),
+                        row.getString(4), row.getString(5))).list();
+    }
+
+    // parts of the above, always inside its transaction
+
+    /** Creates the customer if needed, so that there is a row to lock. Returns its properties. */
+    private Map<String, String> lockCustomer(final String source, final String number) {
+        jdbc.sql("INSERT INTO customer (source, number) VALUES (?, ?) ON CONFLICT DO NOTHING")
+                .params(source, number).update();
+        return texts(jdbc.sql("SELECT properties FROM customer WHERE source = ? AND number = ? FOR UPDATE")
+                .params(source, number).query(String.class).single());
+    }
+
+    /** Changed properties reach NetLicensing with the next sync of any grant, so the customer's grants become due. */
+    private void storeProperties(final String source, final String number, final Map<String, String> known,
+            final Map<String, String> properties) {
+        if (properties.equals(known)) {
+            return;
+        }
+        jdbc.sql("UPDATE customer SET properties = ?, synced = FALSE WHERE source = ? AND number = ?")
+                .params(json.writeValueAsString(properties), source, number).update();
+        jdbc.sql("""
+                UPDATE license_grant SET dirty = TRUE, next_attempt_at = NULL
+                WHERE source = ? AND customer_number = ?
+                """).params(source, number).update();
+    }
+
+    private boolean insertLink(final String source, final String number, final String system,
+            final String externalId) {
+        return jdbc.sql("""
+                INSERT INTO customer_link (source, customer_number, system, external_id)
+                VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING
+                """).params(source, number, system, externalId).update() == 1;
+    }
+
+    /** The larger number wins, so the order of events does not matter; null means all and is the largest. */
+    private boolean raise(final String source, final String grantNumber, final String reason, final Integer units) {
+        return jdbc.sql("""
+                UPDATE revocation SET units = CAST(:units AS INTEGER)
+                WHERE source = :source AND grant_number = :number AND reason = :reason
+                    AND (units < CAST(:units AS INTEGER) OR units IS NOT NULL AND CAST(:units AS INTEGER) IS NULL)
+                """).param("units", units).param("source", source).param("number", grantNumber)
+                .param("reason", reason).update() == 1;
+    }
+
+    /** Revocations of all units are left out: a chargeback after a refund is not a mistake. */
+    private void checkExcess(final String source, final String number) {
+        final Problem problem = new Problem("refund:" + source + ":" + number, "refund", source, number,
+                "refund exceeds purchase");
+        if (jdbc.sql("""
+                SELECT g.bought < COALESCE((SELECT SUM(r.units) FROM revocation r
+                    WHERE r.source = g.source AND r.grant_number = g.number), 0)
+                FROM license_grant g WHERE g.source = ? AND g.number = ?
+                """).params(source, number).query(Boolean.class).single()) {
+            report(problem, false);
+        } else {
+            resolve(problem.key());
+        }
+    }
+
+    /** Returns the quantity bought, or nothing if there is no such grant yet. */
+    private Optional<Integer> lockGrant(final String source, final String number) {
+        return jdbc.sql("SELECT bought FROM license_grant WHERE source = ? AND number = ? FOR UPDATE")
+                .params(source, number).query(Integer.class).optional();
+    }
+
+    private boolean insertUnit(final Grant grant, final int n, final UnitState state, final String reason) {
+        return jdbc.sql("""
+                INSERT INTO license_unit (grant_id, n, state, reason) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING
+                """).params(grant.id(), n, state.name(), reason).update() == 1;
+    }
+
+    private boolean deactivateUnit(final Grant grant, final int n, final String reason) {
+        return jdbc.sql("""
+                UPDATE license_unit SET state = 'INACTIVE', reason = ? WHERE grant_id = ? AND n = ? AND state = 'ACTIVE'
+                """).params(reason, grant.id(), n).update() == 1;
+    }
+
+    private Change licenseChange(final String type, final Grant grant, final int n, final String reason) {
+        final Map<String, String> customerIds = new TreeMap<>();
+        jdbc.sql("SELECT system, external_id FROM customer_link WHERE source = ? AND customer_number = ?")
+                .params(grant.source(), grant.customer()).query(row -> {
+                    customerIds.put(row.getString(1), row.getString(2));
+                });
+        return new Change(UUID.randomUUID().toString(), type, 1, now(), grant.source(), grant.customer(),
+                customerIds, grant.license(n), grant.product(), grant.template(), reason, null);
+    }
+
+    private void record(final Change change) {
+        jdbc.sql("INSERT INTO change_log (id, type, license, fields, created_at) VALUES (?, ?, ?, ?, ?)")
+                .params(change.id(), change.type(), change.license(), json.writeValueAsString(change.toMap()),
+                        utc(change.at()))
+                .update();
+    }
+
+    private Grant readGrant(final ResultSet row, final int index) throws SQLException {
+        return new Grant(row.getLong("id"), row.getString("source"), row.getString("number"),
+                row.getString("customer_number"), row.getString("product"), row.getString("template"),
+                texts(row.getString("properties")), row.getInt("bought"), row.getBoolean("suffixed"),
+                row.getInt("attempts"));
+    }
+
+    private Map<String, String> texts(final String properties) {
+        return json.readValue(properties, TEXTS);
+    }
+
+    private static Instant now() {
+        return Instant.now().truncatedTo(ChronoUnit.MILLIS);
+    }
+
+    /** The drivers take no Instant. */
+    private static OffsetDateTime utc(final Instant instant) {
+        return instant.atOffset(ZoneOffset.UTC);
+    }
+
+    private final class EventWriter implements LedgerWriter {
+
+        private final long eventRow;
+
+        EventWriter(final long eventRow) {
+            this.eventRow = eventRow;
+        }
+
+        @Override
+        public void customer(final String source, final String productNumber, final String number,
+                final String alias, final Map<String, String> properties) {
+            Ledger.this.customer(source, productNumber, number, alias, properties);
+        }
+
+        @Override
+        public void setProperty(final String source, final String number, final String name, final String value) {
+            Ledger.this.setProperty(source, number, name, value);
+        }
+
+        @Override
+        public boolean link(final String source, final String number, final String system, final String externalId) {
+            return Ledger.this.link(source, number, system, externalId);
+        }
+
+        @Override
+        public boolean claim(final String source, final String key, final String by) {
+            return Ledger.this.claim(source, key, by);
+        }
+
+        @Override
+        public void grant(final GrantRequest request) {
+            transaction.executeWithoutResult(status -> {
+                Ledger.this.grant(request);
+                remember(request.source(), request.number());
+            });
+        }
+
+        @Override
+        public void revoke(final RevocationRequest request) {
+            transaction.executeWithoutResult(status -> {
+                Ledger.this.revoke(request);
+                remember(request.source(), request.grantNumber());
+            });
+        }
+
+        private void remember(final String source, final String grantNumber) {
+            jdbc.sql("""
+                    INSERT INTO event_grant (event_row, source, grant_number) VALUES (?, ?, ?) ON CONFLICT DO NOTHING
+                    """).params(eventRow, source, grantNumber).update();
+        }
+    }
+}

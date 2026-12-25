@@ -1,4 +1,4 @@
-package com.labs64.netlicensing.gateway.engine;
+package com.labs64.netlicensing.gateway.support;
 
 /** Makes a value from a request fit for a log line. */
 public final class SafeLog {
