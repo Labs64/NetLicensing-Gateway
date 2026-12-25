@@ -31,7 +31,7 @@ Where a fix changes a setting, replace the container as described under "Changin
 |---|---|---|
 | `unmapped product X` | Product not in the map | Add it to the settings, or list it as ignored |
 | `expression failed at file:line` | Field missing, in FastSpring often webhook expansion off | Turn expansion on and have the source send it again, or guard with `has()` |
-| `source not configured` | Its secret or file is gone | Put it back, or `dismiss` the event |
+| `source not configured` | Its secret or file is gone | Put it back (after a mapping file, `docker restart <container>`), or `dismiss` the event |
 | `alias already belongs to another licensee` | Same e-mail on two accounts | Decide in NetLicensing which licensee keeps the alias; the next try succeeds |
 | `Timeout`, `ConnectException` or a `5xx` status | NetLicensing cannot be reached | Wait; it is tried again at least once an hour |
 | status `401` or `403` | API key wrong or lacking rights | Replace the key in the settings |
@@ -43,8 +43,9 @@ Where a fix changes a setting, replace the container as described under "Changin
 | `link belongs to another customer` | Two customers have the same id in another system | Correct it in the source; the license is not affected |
 
 5. If the event was applied but there is no license, look in the log for its id. `already claimed by another` means that
-   the billing period is licensed already, for example for seats added in between: create an owed license by hand.
-   `nothing to do` without it usually means that the products are ignored.
+   another order holds the billing period: create an owed license by hand. `status` shows nothing of this. Why it
+   happens is listed under "One license per billing period" in `docs/mapping-format.md`. `nothing to do` without it
+   usually means that the products are ignored.
 6. If another system did not hear about it, look at `gateway targets` and the deliveries in `gateway explain`. One
    that waits is tried again by itself, at least once an hour. For one that has failed, fix the cause and use
    `gateway retry <change id>/<target>`.

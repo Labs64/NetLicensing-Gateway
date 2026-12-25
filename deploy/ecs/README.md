@@ -35,6 +35,25 @@ aws ecs create-service --cluster <CLUSTER> --service-name gateway-<VENDOR> --tas
     --load-balancers "targetGroupArn=<TARGET_GROUP_ARN>,containerName=gateway,containerPort=8080"
 ```
 
+## Changing settings and secrets
+
+The Gateway reads both at the start, and a running task keeps what it was started with: it
+[does not receive a changed secret](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/secrets-envvar-secrets-manager.html).
+
+- After changing a value in Secrets Manager, start new tasks:
+
+  ```bash
+  aws ecs update-service --cluster <CLUSTER> --service gateway-<VENDOR> --force-new-deployment
+  ```
+
+- After changing a variable or anything else in `task-definition.json`, register it again and point the service to the
+  new revision. Without a revision number, that is the latest one:
+
+  ```bash
+  aws ecs register-task-definition --cli-input-json file://deploy/ecs/task-definition.json
+  aws ecs update-service --cluster <CLUSTER> --service gateway-<VENDOR> --task-definition gateway-<VENDOR>
+  ```
+
 ## Rights
 
 | Who | Needs | On |

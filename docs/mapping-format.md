@@ -74,8 +74,18 @@ order of a period create licenses:
 The same order can claim the period again, so a repeated event is harmless. If the `claim` step is skipped, `mine` is
 false and the period stays free. `claim` replaces `licensee.read`, which was removed in 3.1.
 
-The first order to claim a period wins: if a charge in the middle of a period arrives before the renewal of that period,
-the charge is licensed and the renewal is not. A claim that is lost logs a warning with the event id.
+The first order to claim a period keeps it: a claim is never released. A lost claim logs the warning
+`already claimed by another` with the event id. The event counts as applied and `gateway status` shows nothing, so watch
+the log. A buyer who should get a license can lose the claim this way:
+
+- A charge in the middle of a period arrives before the renewal of that period: the charge is licensed, the renewal is
+  not.
+- The renewal fails, for example for an unmapped product, and such a charge is applied before the renewal is tried
+  again: the charge takes the period, and the renewal then creates nothing.
+- The charge that holds the period is refunded or charged back, and the period is paid again: the new payment creates no
+  license.
+
+In each case, create the missing license in NetLicensing by hand.
 
 ## Rules
 
@@ -134,13 +144,19 @@ described [with the targets](target-format.md#n8n-make-and-zapier).
 - `customer.email` and `customer.links` are optional.
 - `subscription.period` is any text that is the same for all charges of one period, and differs for the next. A charge
   without `subscription`, or without its `period`, is a one-time purchase.
-- A second charge in a period creates no license. Its refund changes nothing and is not reported.
+- A second charge in a period creates no license, also if the first one was refunded or charged back, see
+  [One license per billing period](#one-license-per-billing-period). Its refund changes nothing and is not reported.
 - A purchase needs at least one item: without `items`, with an empty list or one that holds only `null`, the event
   fails. In `billing` this also leaves the period free.
 - List each product once in a refund too: a second line with the same product fails the event.
 - A refund takes back the whole order or charge only if `items` is missing or `null`. An empty list, or one that holds
   only `null`, fails the event and takes nothing back.
 - `refund.id` makes a repeated refund harmless.
+- In `billing`, a `charge.refunded`, `chargeback.created` or `subscription.ended` that names a charge the Gateway does
+  not know, for example by a mistyped id, is not reported (`onMissing: skip`): the sender gets a success and the
+  licenses stay active. To check one, run [`gateway explain`](operations.md#commands) `<charge id>-<product>`. For the id
+  that was sent, `no purchase has arrived, only refunds` means that it has not reached any license; the right charge
+  still shows all its licenses as owed.
 - `id` identifies the event, together with `type`. Send the same one when you send an event again.
 - Order and charge ids must differ between all sources on one NetLicensing address. They must not be made up of
   another id plus `-` and a product: order `o` with product `a-1` and order `o-a` with product `1` would both be `o-a-1`.

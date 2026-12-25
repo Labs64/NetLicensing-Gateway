@@ -84,12 +84,15 @@ docker run --rm -v gateway-data:/data:ro -v "$PWD:/backup" alpine tar czf /backu
 docker start gateway
 ```
 
-To restore it, replace what is in the volume:
+To restore it, replace what is in the volume. Keep a copy of what is there now first. The second command reads the whole
+archive before it deletes anything, so one that is missing or damaged leaves the volume as it was:
 
 ```bash
 docker stop gateway
+docker run --rm -v gateway-data:/data:ro -v "$PWD:/backup" alpine \
+    tar czf /backup/gateway-data-before-restore.tgz -C /data .
 docker run --rm -v gateway-data:/data -v "$PWD:/backup" alpine \
-    sh -c 'rm -rf /data/* && tar xzf /backup/gateway-data.tgz -C /data'
+    sh -c 'tar tzf /backup/gateway-data.tgz >/dev/null && rm -rf /data/* && tar xzf /backup/gateway-data.tgz -C /data'
 docker start gateway
 ```
 
@@ -118,7 +121,8 @@ can write to.
 | Quantities, times, and states with their reasons | For good |
 
 What is kept for good should say nothing about a person. So do not put names, addresses or other buyer data into
-properties, ids, numbers or keys in a mapping of your own. The shipped files set no properties.
+properties, ids, numbers, keys or the `reason` of a `license.deactivate` in a mapping of your own. The shipped files set
+no properties.
 
 The Gateway does not encrypt the database, so keep it and its backups on encrypted disks.
 

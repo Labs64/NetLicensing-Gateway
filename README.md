@@ -156,6 +156,8 @@ Known limits:
   between creates none, and the log warns `already claimed by another`. Create these licenses by hand.
 - **Such a charge arriving too early.** The Gateway takes it for a renewal. If it arrives before the renewal of
   its period, it is licensed and the renewal is not. If it arrives before the first order, both are licensed.
+- **A period that is paid again, or a renewal that failed.** A period can stay without a license, and `gateway status`
+  shows nothing: see [One license per billing period](docs/mapping-format.md#one-license-per-billing-period).
 - **A refund of such a charge** is reported as `purchase not found`, as there is no license to take back. You can
   [dismiss](docs/operations.md#commands) it.
 - **Co-term group renewals** (`subscription.group.charge.completed`) are not handled.
