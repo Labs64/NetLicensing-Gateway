@@ -3,6 +3,7 @@ package com.labs64.netlicensing.gateway.sources;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -267,6 +268,24 @@ class FastSpringMappingTest {
         fs.send(sample("return-created"));
 
         assertThat(fs.nlic.activeLicenses()).hasSize(4).doesNotContain("ord-1-cloud-storage-3");
+    }
+
+    @Test
+    void refundsOfAnOrderLicensedBefore31TakeAwayWhatIsLeft() {
+        fs.nlic.licensees.put("acc-1", new HashMap<>());
+        for (int unit = 1; unit <= 3; unit++) {
+            fs.nlic.createLicense(null, "acc-1", "E1", "ord-1-cloud-storage-" + unit, Map.of());
+        }
+        fs.nlic.deactivateLicense(null, "ord-1-cloud-storage-3", "ret-0");
+
+        fs.send(sample("return-created"));
+        fs.send(sample("return-created"));
+        assertThat(fs.nlic.activeLicenses()).containsExactly("ord-1-cloud-storage-1");
+        assertThat(fs.problems()).isEmpty();
+
+        fs.send(sample("chargeback-created"));
+        assertThat(fs.nlic.activeLicenses()).isEmpty();
+        assertThat(fs.problems()).isEmpty();
     }
 
     @Test

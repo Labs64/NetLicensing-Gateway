@@ -122,7 +122,7 @@ public final class CheckCommand {
                 licensing.owned(grant.license(unit), grant.customer());
             }
         }
-        while (sync.syncNext(now)) {
+        while (sync.syncNext(now) || sync.adoptNext(now)) {
             // goes on with the next one
         }
     }

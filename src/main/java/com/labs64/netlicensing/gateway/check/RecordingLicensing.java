@@ -58,7 +58,10 @@ class RecordingLicensing implements Licensing {
 
     @Override
     public Optional<LicenseState> findLicense(final Account account, final String number) {
-        return Optional.ofNullable(licenses.get(number));
+        // as long as no purchase names the licensee of an existing one, it is not known
+        return Optional.ofNullable(licenses.get(number)).or(() -> existing.contains(number)
+                ? Optional.of(new LicenseState(true, null, null))
+                : Optional.empty());
     }
 
     @Override
@@ -79,6 +82,7 @@ class RecordingLicensing implements Licensing {
     @Override
     public void deactivateLicense(final Account account, final String number, final String reason) {
         out.println("  deactivate license " + number);
-        licenses.computeIfPresent(number, (key, license) -> new LicenseState(false, reason, license.licensee()));
+        final LicenseState license = licenses.get(number);
+        licenses.put(number, new LicenseState(false, reason, license == null ? null : license.licensee()));
     }
 }

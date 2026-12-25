@@ -49,7 +49,7 @@ public final class EventHarness {
     /** One event as the Gateway applies it: all of it or nothing, then the sync until nothing is due. */
     public void apply(final Event event) {
         transaction.executeWithoutResult(status -> source.apply(event, ledger));
-        while (sync.syncNext(NOW)) {
+        while (sync.syncNext(NOW) || sync.adoptNext(NOW)) {
             // goes on with the next one
         }
         ledger.reportWaiting();

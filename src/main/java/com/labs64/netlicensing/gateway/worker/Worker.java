@@ -38,8 +38,8 @@ public class Worker implements SmartLifecycle {
     private volatile boolean stopping;
     private volatile Thread thread;
     private boolean retried;
-    /** Whether an event was applied since the waiting revocations were last reported. */
-    private boolean applied = true;
+    /** Whether an event was applied or licenses were looked up since the waiting revocations were last reported. */
+    private boolean waitingChanged = true;
 
     @Autowired
     public Worker(final Inbox inbox, final GrantSync sync, final Ledger ledger, final Lease lease,
@@ -122,8 +122,9 @@ public class Worker implements SmartLifecycle {
     }
 
     /**
-     * Applies the next event and syncs the next grant. Events come first, so that a refund counts before more licenses
-     * are created; but only one at a time, so that a steady stream of them does not keep licenses from being created.
+     * Applies the next event, syncs the next grant and looks up the next licenses to take over. Events come first, so
+     * that a refund counts before more licenses are created; but only one at a time, so that a steady stream of them
+     * does not hold up the rest.
      *
      * @return false if there is nothing to do for now
      */
@@ -132,17 +133,20 @@ public class Worker implements SmartLifecycle {
             inbox.retryFailed();
             retried = true;
         }
-        final boolean event = inbox.applyNext();
-        applied |= event;
+        final boolean applied = inbox.applyNext();
+        waitingChanged |= applied;
         final Instant now = Instant.now();
         housekeeping.run(now);
-        if (sync.syncNext(now) || event) {
+        final boolean synced = sync.syncNext(now);
+        final boolean lookedUp = sync.adoptNext(now);
+        waitingChanged |= lookedUp;
+        if (applied || synced || lookedUp) {
             return true;
         }
         // a refund often arrives right before its order
-        if (applied && !inbox.hasNew()) {
+        if (waitingChanged && !inbox.hasNew()) {
             ledger.reportWaiting();
-            applied = false;
+            waitingChanged = false;
         }
         return false;
     }

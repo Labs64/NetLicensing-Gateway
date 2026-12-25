@@ -909,6 +909,10 @@ abstract class LedgerTest {
         refund("r1", 1);
         refund("r2", 1);
         ledger.reportWaiting();
+        assertThat(ledger.problems()).as("not looked up yet").isEmpty();
+
+        lookUpAll();
+        ledger.reportWaiting();
         ledger.reportWaiting();
 
         assertThat(ledger.problems()).singleElement().satisfies(problem -> {
@@ -931,6 +935,7 @@ abstract class LedgerTest {
         revokeInGroup("s", "o2-a", "group 2", "jane@x.test");
         // the same group of another source is another one
         revokeInGroup("t", "o1-a", "group 1", "e1");
+        lookUpAll();
         ledger.reportWaiting();
         assertThat(ledger.problems()).extracting(Problem::kind).containsOnly("waiting");
         assertThat(ledger.problems()).extracting(problem -> problem.source() + " " + problem.reference())
@@ -951,6 +956,7 @@ abstract class LedgerTest {
         ledger.revoke(new RevocationRequest("s", GRANT, "a", "x", 1, Report.NEVER, null, null));
         final Problem other = new Problem("k", "sync", "s", GRANT, "Timeout");
         ledger.report(other, false);
+        lookUpAll();
 
         ledger.reportWaiting();
 
@@ -1007,6 +1013,17 @@ abstract class LedgerTest {
 
     private void refund(final String reason, final Integer units) {
         ledger.revoke(refundRequest(reason, units));
+    }
+
+    /** As if NetLicensing had none of the licenses. */
+    private void lookUpAll() {
+        for (Lookup next = nextLookup(); next != null; next = nextLookup()) {
+            ledger.lookedUp(next);
+        }
+    }
+
+    private Lookup nextLookup() {
+        return ledger.nextLookup(Instant.now()).orElse(null);
     }
 
     /** The grant, due or not. */

@@ -54,8 +54,8 @@ CREATE TABLE license_grant (
     source          VARCHAR NOT NULL,
     number          VARCHAR NOT NULL,
     customer_number VARCHAR,
-    product         VARCHAR NOT NULL,
-    template        VARCHAR,
+    product         VARCHAR,          -- null: taken over for a revocation that did not name it
+    template        VARCHAR,          -- null: taken over from NetLicensing, the purchase has not arrived
     properties      TEXT    NOT NULL DEFAULT '{}',
     bought          INTEGER NOT NULL,
     suffixed        BOOLEAN NOT NULL,
@@ -65,6 +65,9 @@ CREATE TABLE license_grant (
     last_error      VARCHAR,
     UNIQUE (source, number)
 );
+
+-- whether a license found in NetLicensing belongs to a grant of any source
+CREATE INDEX license_grant_by_number ON license_grant (number);
 
 -- Purchases and revocations of one grant wait for each other here, even before the grant exists.
 CREATE TABLE grant_lock (
@@ -83,8 +86,8 @@ CREATE TABLE revocation (
     report          VARCHAR NOT NULL, -- ALWAYS, GROUP, NEVER
     match_group     VARCHAR,          -- revocations that are reported as one
     event_id        VARCHAR,          -- names the group when it is reported
-    looked_up       BOOLEAN NOT NULL DEFAULT FALSE,
-    attempts        INTEGER NOT NULL DEFAULT 0,
+    looked_up       BOOLEAN NOT NULL DEFAULT FALSE, -- whether NetLicensing was asked for licenses without a grant
+    attempts        INTEGER NOT NULL DEFAULT 0,     -- to look them up
     next_attempt_at TIMESTAMP WITH TIME ZONE,
     UNIQUE (source, grant_number, reason)
 );

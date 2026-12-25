@@ -18,6 +18,7 @@ import com.labs64.netlicensing.gateway.config.Accounts;
 import com.labs64.netlicensing.gateway.ledger.Customer;
 import com.labs64.netlicensing.gateway.ledger.Grant;
 import com.labs64.netlicensing.gateway.ledger.Ledger;
+import com.labs64.netlicensing.gateway.ledger.Lookup;
 import com.labs64.netlicensing.gateway.ledger.Problem;
 import com.labs64.netlicensing.gateway.ledger.UnitState;
 import com.labs64.netlicensing.gateway.licensing.Account;
@@ -55,6 +56,7 @@ public class GrantSync {
     private final Licensing licensing;
     private final Accounts accounts;
     private final LicenseeSync licensees;
+    private final Adoption adoption;
     private Runnable beforeCall = () -> {
     };
 
@@ -63,6 +65,7 @@ public class GrantSync {
         this.licensing = licensing;
         this.accounts = accounts;
         this.licensees = new LicenseeSync(ledger, this::netLicensing);
+        this.adoption = new Adoption(ledger, this::netLicensing, accounts);
     }
 
     /**
@@ -104,8 +107,34 @@ public class GrantSync {
         return false;
     }
 
+    /**
+     * Looks up the licenses of the next revocation whose purchase the ledger does not know, and takes over what it
+     * finds; the next sync then carries out the revocation. A failure is recorded and the same is due again later.
+     *
+     * @return as for {@link #syncNext}
+     */
+    public boolean adoptNext(final Instant now) {
+        final Optional<Lookup> next = ledger.nextLookup(now);
+        if (next.isEmpty()) {
+            return false;
+        }
+        final Lookup lookup = next.get();
+        return attempt(lookup.source(), lookup.number(), () -> adoption.lookUp(account(lookup.source()), lookup),
+                reason -> {
+                    final int attempts = lookup.attempts() + 1;
+                    ledger.lookupFailed(lookup, now.plus(Backoff.delay(attempts)));
+                    reportIfRepeated(attempts, new Problem(problemKey(lookup.source(), lookup.number()), "sync",
+                            lookup.source(), lookup.number(), reason));
+                });
+    }
+
+    /** The same for a lookup, so that the sync of the grant settles what the lookup could not. */
+    static String problemKey(final String source, final String number) {
+        return "sync:" + source + ":" + number;
+    }
+
     private boolean syncGrant(final Grant grant, final Instant now) {
-        final String key = "sync:" + grant.source() + ":" + grant.number();
+        final String key = problemKey(grant.source(), grant.number());
         return attempt(grant.source(), grant.number(), () -> {
             if (!bringInLine(grant)) {
                 ledger.syncPaused(grant, now);

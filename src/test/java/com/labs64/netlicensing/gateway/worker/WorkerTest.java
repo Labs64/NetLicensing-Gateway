@@ -9,6 +9,7 @@ import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -329,6 +330,38 @@ abstract class WorkerTest {
         container.shop.buy("o2", "a", 1);
         await().atMost(LONG).until(() -> ledger.problems().isEmpty());
         assertThat(nlic.activeLicenses()).isEmpty();
+    }
+
+    @Test
+    void aRefundOfALicenseTheLedgerDoesNotKnowIsCarriedOut() {
+        nlic.licensees.put("c1", new HashMap<>());
+        nlic.createLicense(null, "c1", "E1", "o1-a-1", Map.of());
+
+        new Container("a", nlic).started().shop.refund("o1", "a");
+
+        await().atMost(LONG).until(() -> nlic.activeLicenses().isEmpty());
+        await().atMost(LONG).until(this::nothingIsLeft);
+        assertThat(jdbc.sql("SELECT type FROM change_log").query(String.class).list())
+                .containsExactly("license.deactivated");
+    }
+
+    @Test
+    void aRefundIsReportedAsWaitingAlsoIfItsLookupHadToBeRepeated() {
+        nlic.offline = true;
+        final Container container = new Container("a", nlic).started();
+        container.shop.refund("o1", "a");
+        await().atMost(LONG).until(() -> jdbc.sql("SELECT COUNT(*) FROM revocation WHERE attempts > 0")
+                .query(Integer.class).single() == 1);
+        final Ledger ledger = new Ledger(database);
+        assertThat(ledger.problems()).isEmpty();
+
+        nlic.offline = false;
+        // no need to wait until it is due again
+        jdbc.sql("UPDATE revocation SET next_attempt_at = NULL").update();
+        container.worker.wake();
+
+        await().atMost(LONG).until(() -> !ledger.problems().isEmpty());
+        assertThat(ledger.problems()).extracting(Problem::reference).containsExactly("o1-a");
     }
 
     @Test

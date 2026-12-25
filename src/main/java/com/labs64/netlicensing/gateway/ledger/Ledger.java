@@ -15,6 +15,8 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.UUID;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 import javax.sql.DataSource;
@@ -40,6 +42,7 @@ public class Ledger implements LedgerWriter {
     private static final Logger LOG = LoggerFactory.getLogger(Ledger.class);
     private static final TypeReference<LinkedHashMap<String, String>> TEXTS = new TypeReference<>() {
     };
+    private static final Pattern SUFFIXED = Pattern.compile("(.+)-([1-9][0-9]{0,3})", Pattern.DOTALL);
     private static final String OWED = """
             SELECT CASE WHEN EXISTS (SELECT 1 FROM revocation r
                                      WHERE r.source = g.source AND r.grant_number = g.number AND r.units IS NULL) THEN 0
@@ -139,14 +142,18 @@ public class Ledger implements LedgerWriter {
     public void grant(final GrantRequest request) {
         transaction.executeWithoutResult(status -> {
             lockGrant(request.source(), request.number());
-            final boolean changed = jdbc.sql("""
+            final boolean added = jdbc.sql("""
                     INSERT INTO license_grant (source, number, customer_number, product, template, properties, bought,
                         suffixed)
                     VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING
                     """).params(request.source(), request.number(), request.customer(), request.product(),
                             request.template(), json.writeValueAsString(request.properties()), request.bought(),
                             request.suffixed())
-                    .update() == 1
+                    .update() == 1;
+            if (!added && !completeAdopted(request)) {
+                return;
+            }
+            final boolean changed = added
                     // a grant without suffixes has one license number, so it can never have a second unit
                     || jdbc.sql("""
                             UPDATE license_grant SET bought = :bought, dirty = TRUE, next_attempt_at = NULL
@@ -380,6 +387,85 @@ public class Ledger implements LedgerWriter {
                 """).params(error, utc(next), grant.id()).update();
     }
 
+    // licenses the ledger does not know
+
+    /** What to look up next for revocations without a purchase; in the same order as grants. */
+    public Optional<Lookup> nextLookup(final Instant now) {
+        return jdbc.sql("""
+                SELECT r.source, r.grant_number, (SELECT MAX(o.attempts) FROM revocation o
+                    WHERE o.source = r.source AND o.grant_number = r.grant_number)
+                FROM revocation r
+                WHERE NOT r.looked_up AND (r.next_attempt_at IS NULL OR r.next_attempt_at <= ?)
+                    AND NOT EXISTS (SELECT 1 FROM license_grant g
+                        WHERE g.source = r.source AND g.number = r.grant_number)
+                ORDER BY r.next_attempt_at NULLS FIRST, r.id LIMIT 1
+                """).param(utc(now))
+                .query((row, index) -> new Lookup(row.getString(1), row.getString(2), row.getInt(3))).optional();
+    }
+
+    /** The sources of grants that this license number belongs to, whether or not the license was created yet. */
+    public List<String> sourcesWithLicense(final String license) {
+        final Matcher unit = SUFFIXED.matcher(license);
+        final boolean suffixed = unit.matches();
+        return jdbc.sql("""
+                SELECT DISTINCT source FROM license_grant
+                WHERE number = :license AND NOT suffixed OR number = :number AND suffixed AND bought >= :n
+                """).param("license", license).param("number", suffixed ? unit.group(1) : "")
+                .param("n", suffixed ? Integer.parseInt(unit.group(2)) : 0).query(String.class).list();
+    }
+
+    /** The lookup is complete. If nothing was taken over, the revocations now wait for their purchase. */
+    public void lookedUp(final Lookup lookup) {
+        jdbc.sql("""
+                UPDATE revocation SET looked_up = TRUE, attempts = 0, next_attempt_at = NULL
+                WHERE source = ? AND grant_number = ?
+                """).params(lookup.source(), lookup.number()).update();
+    }
+
+    public void lookupFailed(final Lookup lookup, final Instant next) {
+        jdbc.sql("""
+                UPDATE revocation SET attempts = ?, next_attempt_at = ?
+                WHERE source = ? AND grant_number = ? AND NOT looked_up
+                """).params(lookup.attempts() + 1, utc(next), lookup.source(), lookup.number()).update();
+    }
+
+    /**
+     * The lookup is complete: records the licenses as those of a grant whose purchase has yet to arrive. Nobody is told,
+     * as nothing happened to them now.
+     *
+     * @param customer the licensee that has them
+     * @param units all of them, from the first
+     * @return false if the purchase has arrived meanwhile; then its sync finds them
+     */
+    public boolean adopt(final Lookup lookup, final String customer, final boolean suffixed,
+            final List<FoundUnit> units) {
+        return transaction.execute(status -> {
+            lockGrant(lookup.source(), lookup.number());
+            lookedUp(lookup);
+            if (jdbc.sql("""
+                    INSERT INTO license_grant (source, number, customer_number, product, bought, suffixed)
+                    VALUES (:source, :number, :customer, (SELECT MIN(product) FROM revocation
+                        WHERE source = :source AND grant_number = :number), :bought, :suffixed)
+                    ON CONFLICT DO NOTHING
+                    """).param("source", lookup.source()).param("number", lookup.number())
+                    .param("customer", customer).param("bought", units.size()).param("suffixed", suffixed)
+                    .update() == 0) {
+                return false;
+            }
+            final Grant grant = findGrant(lookup.source(), lookup.number()).orElseThrow();
+            for (int n = 1; n <= units.size(); n++) {
+                final FoundUnit unit = units.get(n - 1);
+                if (unit.active()) {
+                    insertUnit(grant, n, UnitState.ACTIVE, null);
+                } else {
+                    unitFoundInactive(grant, n, unit.reason());
+                }
+            }
+            checkExcess(grant.source(), grant.number());
+            return true;
+        });
+    }
+
     // problems
 
     /**
@@ -414,20 +500,22 @@ public class Ledger implements LedgerWriter {
 
     /**
      * Reports revocations whose purchase has not arrived, as far as the mapping wants that, and resolves those whose
-     * purchase has. Revocations of one group are one problem, and none if any of them has its purchase.
+     * purchase has. Revocations of one group are one problem, and none if any of them has its purchase. Those not
+     * looked up in NetLicensing yet are left out, and so is their group.
      */
     public void reportWaiting() {
         transaction.executeWithoutResult(status -> {
             final List<Problem> waiting = new ArrayList<>(jdbc.sql("""
                     SELECT DISTINCT r.source, r.grant_number FROM revocation r
-                    WHERE r.report = 'ALWAYS' AND NOT EXISTS (SELECT 1 FROM license_grant g
+                    WHERE r.report = 'ALWAYS' AND r.looked_up AND NOT EXISTS (SELECT 1 FROM license_grant g
                         WHERE g.source = r.source AND g.number = r.grant_number)
                     """).query((row, index) -> waiting("grant", row.getString(1), row.getString(2),
                             row.getString(2))).list());
             waiting.addAll(jdbc.sql("""
                     SELECT r.source, r.match_group, MIN(r.event_id) FROM revocation r
                     LEFT JOIN license_grant g ON g.source = r.source AND g.number = r.grant_number
-                    WHERE r.report = 'GROUP' GROUP BY r.source, r.match_group HAVING COUNT(g.id) = 0
+                    WHERE r.report = 'GROUP' GROUP BY r.source, r.match_group
+                    HAVING COUNT(g.id) = 0 AND COUNT(CASE WHEN NOT r.looked_up THEN 1 END) = 0
                     """).query((row, index) -> waiting("group", row.getString(1), row.getString(2),
                             row.getString(3))).list());
             final Set<String> keys = waiting.stream().map(Problem::key).collect(Collectors.toSet());
@@ -526,6 +614,38 @@ public class Ledger implements LedgerWriter {
                     AND (units < CAST(:units AS INTEGER) OR units IS NOT NULL AND CAST(:units AS INTEGER) IS NULL)
                 """).param("units", units).param("source", source).param("number", grantNumber)
                 .param("reason", reason).update() == 1;
+    }
+
+    /**
+     * Adds what only the purchase says to a grant that was taken over from NetLicensing. Its licenses cannot change
+     * hands, so a purchase of another customer gets none, and an operator has to look at it.
+     *
+     * @return false if it is one of another customer; then nothing has changed
+     */
+    private boolean completeAdopted(final GrantRequest request) {
+        final Optional<Grant> adopted = findGrant(request.source(), request.number())
+                .filter(grant -> grant.template() == null);
+        if (adopted.isEmpty()) {
+            return true;
+        }
+        final String customer = adopted.get().customer();
+        final Problem clash = new Problem("licensee:" + request.source() + ":" + request.number(), "sync",
+                request.source(), request.number(), "license belongs to another licensee");
+        if (customer != null && !customer.equals(request.customer())) {
+            report(clash, true);
+            return false;
+        }
+        resolve(clash.key());
+        jdbc.sql("UPDATE license_grant SET customer_number = ?, product = ?, template = ?, properties = ? WHERE id = ?")
+                .params(request.customer(), request.product(), request.template(),
+                        json.writeValueAsString(request.properties()), adopted.get().id())
+                .update();
+        return true;
+    }
+
+    private Optional<Grant> findGrant(final String source, final String number) {
+        return jdbc.sql("SELECT * FROM license_grant WHERE source = ? AND number = ?").params(source, number)
+                .query(this::readGrant).optional();
     }
 
     /** Revocations of all units are left out: a chargeback after a refund is not a mistake. */

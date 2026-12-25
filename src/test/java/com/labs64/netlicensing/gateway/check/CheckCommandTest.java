@@ -65,8 +65,11 @@ class CheckCommandTest {
     void existingEntitiesCanBeDeclared() {
         assertThat(check("check", FASTSPRING, "samples/fastspring/order-completed.json", "--existing",
                 "acc-1,ord-1-cloud-storage-1")).isZero();
-
         assertThat(output()).contains("create license ord-1-cloud-storage-2").doesNotContain("create licensee");
+
+        assertThat(check("check", FASTSPRING, "samples/fastspring/return-created.json", "--existing",
+                "ord-1-cloud-storage-1")).isZero();
+        assertThat(output()).contains("deactivate license ord-1-cloud-storage-1").doesNotContain("waiting");
     }
 
     @Test
