@@ -84,6 +84,8 @@ public class MappingRunner {
         private final LedgerWriter ledger;
         private final Set<String> grants = new HashSet<>();
         private final Set<String> licenses = new HashSet<>();
+        /** Number and reason of each deactivation so far, and whether it named units. */
+        private final Map<List<String>, Boolean> deactivated = new HashMap<>();
         private int operations;
         private int revocations;
 
@@ -192,10 +194,20 @@ public class MappingRunner {
             }
             final String number = text(step.number(), variables);
             final String reason = step.reason() == null ? null : text(step.reason(), variables);
-            ledger.revoke(new RevocationRequest(name, number, product, reason, units(step, variables),
-                    report(step, matchGroup), matchGroup, event.id()));
+            final Integer units = units(step, variables);
+            requireNew(number, reason, units);
+            ledger.revoke(new RevocationRequest(name, number, product, reason, units, report(step, matchGroup),
+                    matchGroup, event.id()));
             revocations++;
             done("license.deactivate", number);
+        }
+
+        /** The ledger keeps only the larger count of the same number and reason, so units would stay active. */
+        private void requireNew(final String number, final String reason, final Integer units) {
+            final Boolean counted = deactivated.put(List.of(number, reason == null ? "" : reason), units != null);
+            if (counted != null && (counted || units != null)) {
+                throw new EventFailedException("the same license number is deactivated twice with units in one event");
+            }
         }
 
         /** @return null for all */

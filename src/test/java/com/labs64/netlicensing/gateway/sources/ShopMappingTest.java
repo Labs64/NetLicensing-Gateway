@@ -3,6 +3,7 @@ package com.labs64.netlicensing.gateway.sources;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import java.util.List;
 import java.util.Map;
 
 import org.junit.jupiter.api.Test;
@@ -40,6 +41,39 @@ class ShopMappingTest {
         assertThat(shop.nlic.licensees.get("acc-1")).doesNotContainKey("aliases");
         assertThat(shop.nlic.activeLicenses()).hasSize(3);
         assertThat(shop.links()).isEmpty();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = { "[]", "[null]" })
+    void aPurchaseWithoutItemsFailsAndCanBeSentAgain(final String items) {
+        final String body = sample("order-paid").replaceAll("\"items\": \\[[^]]*\\]", "\"items\": " + items);
+        assertThat(body).contains("\"items\": " + items);
+
+        shop.receive(body);
+
+        assertThat(shop.state("evt-1")).isEqualTo("FAILED");
+        for (final String table : List.of("license_grant", "customer", "customer_link", "claim")) {
+            assertThat(shop.count(table)).as(table).isZero();
+        }
+
+        shop.receive(sample("order-paid"));
+
+        assertThat(shop.state("evt-1")).isEqualTo("APPLIED");
+        assertThat(shop.nlic.activeLicenses()).hasSize(3);
+    }
+
+    @Test
+    void theSameProductOnTwoLinesOfARefundFailsAndRevokesNothing() {
+        shop.send(sample("order-paid"));
+        final String line = "{ \"product\": \"pro\", \"quantity\": 1 }";
+        final String refund = sample("order-refunded").replace(line, line + ", " + line);
+        assertThat(refund).contains(line + ", " + line);
+
+        assertThatThrownBy(() -> shop.send(refund)).isInstanceOf(EventFailedException.class)
+                .hasMessageContaining("twice");
+
+        assertThat(shop.revokedProducts()).isEmpty();
+        assertThat(shop.nlic.activeLicenses()).hasSize(3);
     }
 
     @Test

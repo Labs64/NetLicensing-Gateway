@@ -35,6 +35,19 @@ final class SourceTestSupport {
                 .forEach(gateway::apply);
     }
 
+    /** Through the inbox, which keeps the state of each event. */
+    void receive(final String body) {
+        gateway.receive(body.getBytes(StandardCharsets.UTF_8));
+    }
+
+    String state(final String eventId) {
+        return gateway.state(eventId);
+    }
+
+    int count(final String table) {
+        return gateway.count(table);
+    }
+
     List<String> revokedProducts() {
         return gateway.jdbc.sql("SELECT product FROM revocation").query(String.class).list();
     }

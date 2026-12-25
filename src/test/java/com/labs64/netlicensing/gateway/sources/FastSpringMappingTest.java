@@ -271,6 +271,19 @@ class FastSpringMappingTest {
     }
 
     @Test
+    void aReturnThatListsAProductOnTwoLinesFailsAndDeactivatesNothing() {
+        fs.send(sample("order-completed"));
+        final String twoLines = sample("return-created").replaceAll("(?s)(\\{\\s*\"product\".*?\\})", "$1, $1");
+        assertThat(twoLines.split("\"cloud-storage\"", -1)).hasSize(3);
+
+        assertThatThrownBy(() -> fs.send(twoLines)).isInstanceOf(EventFailedException.class)
+                .hasMessageContaining("twice");
+
+        assertThat(fs.revokedProducts()).isEmpty();
+        assertThat(fs.nlic.activeLicenses()).hasSize(5);
+    }
+
+    @Test
     void refundsOfAnOrderLicensedBefore31TakeAwayWhatIsLeft() {
         fs.nlic.licensees.put("acc-1", new HashMap<>());
         for (int unit = 1; unit <= 3; unit++) {

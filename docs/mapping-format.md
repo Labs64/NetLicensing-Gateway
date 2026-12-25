@@ -85,6 +85,8 @@ licensed and the renewal is not.
 - A `product` that is ignored is skipped; one that is neither mapped nor ignored fails the event.
 - A count in `units` needs a `reason` (the refund id), stored with the license so a repeat deactivates nothing more.
   Without a `reason`, all revocations of one `number` count as the same.
+- One event must not deactivate the same `number` under the same `reason` twice if either time names a count in `units`:
+  only the larger count would be kept, so the event fails. Twice `all` is harmless. Another event may repeat both.
 - A `license.deactivate` without its purchase waits for it. `onMissing: fail` (default) reports that, `skip` does not.
 - Time-volume templates get `startDate=now`.
 - The steps of an event are one transaction: an event that fails leaves nothing behind.
@@ -115,7 +117,7 @@ For another verification or format, copy the mapping and change its `source`.
 ```
 
 `shop` has `order` where `billing` has `charge`, and no `subscription`. All ids, products and `period` are texts.
-`quantity` is a number from 1 to 1000. List each product once.
+`quantity` is a number from 1 to 1000. List each product once in a purchase.
 
 | Source | `type` | Besides `id` and `type` | Effect |
 |---|---|---|---|
@@ -130,6 +132,9 @@ For another verification or format, copy the mapping and change its `source`.
 - `subscription.period` is any text that is the same for all charges of one period, and differs for the next. A charge
   without `subscription`, or without its `period`, is a one-time purchase.
 - A second charge in a period creates no license. Its refund changes nothing and is not reported.
+- A purchase needs at least one item: without `items`, with an empty list or one that holds only `null`, the event
+  fails. In `billing` this also leaves the period free.
+- List each product once in a refund too: a second line with the same product fails the event.
 - A refund takes back the whole order or charge only if `items` is missing or `null`. An empty list, or one that holds
   only `null`, fails the event and takes nothing back.
 - `refund.id` makes a repeated refund harmless.

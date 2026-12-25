@@ -12,6 +12,9 @@ on:
         number: event.customer.id
         # "" + makes an e-mail address of another type fail the event instead of being left out
         alias: 'has(event.customer.email) ? "" + event.customer.email : ""'
+      # Fails the whole event if there are no items, also when the list held only nulls: somebody paid, so this is a
+      # mistake of the sender and not a purchase of nothing.
+      when: event.order.items[0] != null
     - forEach: 'has(event.customer.links) ? event.customer.links : []'
       as: link
       do:

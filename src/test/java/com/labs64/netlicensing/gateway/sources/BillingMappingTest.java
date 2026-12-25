@@ -3,6 +3,7 @@ package com.labs64.netlicensing.gateway.sources;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import java.util.List;
 import java.util.Map;
 
 import org.junit.jupiter.api.Test;
@@ -106,6 +107,60 @@ class BillingMappingTest {
         assertThat(billing.nlic.licensees.get("acc-1")).doesNotContainKey("aliases");
         assertThat(billing.nlic.activeLicenses()).hasSize(2);
         assertThat(billing.links()).isEmpty();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = { "[]", "[null]" })
+    void aPurchaseWithoutItemsFailsAndCanBeSentAgain(final String items) {
+        final String body = sample("charge-paid").replaceAll("\"items\": \\[[^]]*\\]", "\"items\": " + items);
+        assertThat(body).contains("\"items\": " + items);
+
+        billing.receive(body);
+
+        assertThat(billing.state("evt-1")).isEqualTo("FAILED");
+        for (final String table : List.of("license_grant", "customer", "customer_link", "claim")) {
+            assertThat(billing.count(table)).as(table).isZero();
+        }
+
+        billing.receive(sample("charge-paid"));
+
+        assertThat(billing.state("evt-1")).isEqualTo("APPLIED");
+        assertThat(billing.nlic.activeLicenses()).hasSize(2);
+    }
+
+    @Test
+    void theSameProductOnTwoLinesOfARefundFailsAndRevokesNothing() {
+        billing.send(sample("charge-paid"));
+        final String line = "{ \"product\": \"pro-monthly\", \"quantity\": 1 }";
+        final String refund = sample("charge-refunded").replace(line, line + ", " + line);
+        assertThat(refund).contains(line + ", " + line);
+
+        assertThatThrownBy(() -> billing.send(refund)).isInstanceOf(EventFailedException.class)
+                .hasMessageContaining("twice");
+
+        assertThat(billing.revokedProducts()).isEmpty();
+        assertThat(billing.nlic.activeLicenses()).hasSize(2);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = { "[]", "[null]" })
+    void aSecondChargeOfAPeriodWithoutItemsFails(final String items) {
+        billing.receive(sample("charge-paid"));
+
+        billing.receive(charge("ch-2", "2026-12").replace("evt-1", "evt-2")
+                .replaceAll("\"items\": \\[[^]]*\\]", "\"items\": " + items));
+
+        assertThat(billing.state("evt-2")).isEqualTo("FAILED");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = { "[]", "[null]" })
+    void aChargeWithoutItemsLeavesThePeriodFree(final String items) {
+        billing.receive(sample("charge-paid").replaceAll("\"items\": \\[[^]]*\\]", "\"items\": " + items));
+
+        billing.receive(charge("ch-2", "2026-12").replace("evt-1", "evt-2"));
+
+        assertThat(billing.nlic.activeLicenses()).containsExactly("ch-2-pro-monthly-1", "ch-2-pro-monthly-2");
     }
 
     @Test

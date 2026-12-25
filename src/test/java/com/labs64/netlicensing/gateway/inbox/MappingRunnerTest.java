@@ -103,6 +103,11 @@ class MappingRunnerTest {
               clash:
                 - license.create: { licensee: event.acc, number: event.first, product: '"a"', quantity: '1' }
                 - license.create: { licensee: event.acc, number: event.second, product: '"a"' }
+              takeback:
+                - forEach: event.lines
+                  as: line
+                  do:
+                    - license.deactivate: { number: line.n, units: line.u, reason: line.r }
               explode:
                 - licensee.ensure: { number: event.mail.nothing }
             """;
@@ -435,6 +440,27 @@ class MappingRunnerTest {
         assertThatThrownBy(() -> process("buy", Map.of("acc", "acc1", "order", "o1",
                 "items", List.of(Map.of("p", "a", "q", 2), Map.of("p", "a", "q", 3)))))
                 .isInstanceOf(EventFailedException.class).hasMessageContaining("twice");
+    }
+
+    @ParameterizedTest
+    @CsvSource({ "o1-a, 1, r1, o1-a, 1, r1, false", "o1-a, 1, r1, o1-a, 2, r1, false",
+            "o1-a, 1, r1, o1-a, all, r1, false", "o1-a, all, r1, o1-a, 1, r1, false",
+            "o1-a, all, r1, o1-a, all, r1, true", "o1-a, 1, r1, o1-a, 1, r2, true",
+            "o1-a, 1, r1, o2-a, 1, r1, true" })
+    void aNumberIsDeactivatedOnlyOnceUnderAReasonUnlessBothTimesEntirely(final String first, final String units,
+            final String reason, final String second, final String otherUnits, final String otherReason,
+            final boolean ok) {
+        final Map<String, Object> data = Map.of("lines", List.of(Map.of("n", first, "u", units, "r", reason),
+                Map.of("n", second, "u", otherUnits, "r", otherReason)));
+
+        if (ok) {
+            process("takeback", data);
+            assertThat(gateway.count("revocation")).isPositive();
+        } else {
+            assertThatThrownBy(() -> process("takeback", data)).isInstanceOf(EventFailedException.class)
+                    .hasMessageContaining("twice");
+            assertThat(gateway.count("revocation")).isZero();
+        }
     }
 
     @Test
