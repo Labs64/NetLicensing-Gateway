@@ -58,7 +58,6 @@ class MappingLoaderTest {
         assertThat(mapping.source()).isEqualTo("demo");
         assertThat(mapping.verify()).isEqualTo(new Verify(VerifyType.HMAC_SHA256, "X-Sig", Encoding.BASE64));
         assertThat(mapping.input()).isEqualTo(InputFormat.JSON);
-        assertThat(mapping.ack()).isEqualTo(AckMode.PROCESSED_IDS);
         assertThat(mapping.events().each()).isNotNull();
         assertThat(mapping.events().skip()).isNotNull();
         final List<Step> steps = mapping.on().get("buy");
@@ -87,11 +86,10 @@ class MappingLoaderTest {
     }
 
     @Test
-    void defaultsToJsonAllOrNothing() {
+    void defaultsToJsonWithOneEventPerRequest() {
         final Mapping mapping = loader.load(HEAD + "on: {}\n", "d.yaml");
 
         assertThat(mapping.input()).isEqualTo(InputFormat.JSON);
-        assertThat(mapping.ack()).isEqualTo(AckMode.ALL_OR_NOTHING);
         assertThat(mapping.events().each()).isNull();
     }
 

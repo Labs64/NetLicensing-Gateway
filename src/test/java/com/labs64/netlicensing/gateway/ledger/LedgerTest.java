@@ -140,8 +140,8 @@ abstract class LedgerTest {
     @Test
     void aRevocationIsForOneGrantOfOneSource() {
         buy(3);
-        ledger.revoke(new RevocationRequest("s", "o2-a", "a", "r1", 1, Report.ALWAYS, null));
-        ledger.revoke(new RevocationRequest("other", GRANT, "a", "r1", 1, Report.ALWAYS, null));
+        ledger.revoke(new RevocationRequest("s", "o2-a", "a", "r1", 1, Report.ALWAYS, null, null));
+        ledger.revoke(new RevocationRequest("other", GRANT, "a", "r1", 1, Report.ALWAYS, null, null));
 
         assertThat(ledger.owed(grant())).isEqualTo(3);
     }
@@ -161,11 +161,12 @@ abstract class LedgerTest {
 
     @Test
     void aRevocationIsStoredAsRequested() {
-        ledger.revoke(new RevocationRequest("s", GRANT, "a", null, null, Report.GROUP, "e1@3"));
+        ledger.revoke(new RevocationRequest("s", GRANT, "a", null, null, Report.GROUP, "e1@3", "e1"));
 
-        assertThat(jdbc.sql("SELECT product, reason, units, report, match_group FROM revocation").query().singleRow())
+        assertThat(jdbc.sql("SELECT product, reason, units, report, match_group, event_id FROM revocation").query()
+                .singleRow())
                 .containsEntry("product", "a").containsEntry("reason", "").containsEntry("units", null)
-                .containsEntry("report", "GROUP").containsEntry("match_group", "e1@3");
+                .containsEntry("report", "GROUP").containsEntry("match_group", "e1@3").containsEntry("event_id", "e1");
     }
 
     // grants
@@ -225,7 +226,7 @@ abstract class LedgerTest {
         final LedgerWriter writer = ledger.forEvent(7);
         writer.grant(purchase(3));
         writer.revoke(refundRequest("r1", 1));
-        writer.revoke(new RevocationRequest("s", "o2-a", "a", "r1", 1, Report.ALWAYS, null));
+        writer.revoke(new RevocationRequest("s", "o2-a", "a", "r1", 1, Report.ALWAYS, null, null));
 
         assertThat(jdbc.sql("SELECT event_row || ':' || source || ':' || grant_number FROM event_grant ORDER BY 1")
                 .query(String.class).list()).containsExactly("7:s:o1-a", "7:s:o2-a");
@@ -546,7 +547,7 @@ abstract class LedgerTest {
                 if (n % 2 == 0) {
                     ledger.unitFoundInactive(grant, n, reason);
                 } else {
-                    ledger.revoke(new RevocationRequest("s", number, "a", reason, 1, Report.ALWAYS, null));
+                    ledger.revoke(new RevocationRequest("s", number, "a", reason, 1, Report.ALWAYS, null, null));
                 }
                 return true;
             });
@@ -805,7 +806,31 @@ abstract class LedgerTest {
         assertThat(customer("last_error")).isNull();
     }
 
+    @Test
+    void aCustomerWhoseProductBecomesKnownIsTriedAtOnce() {
+        final Instant later = Instant.now().plusSeconds(3600);
+        buy(1);
+        ledger.syncFailed(grant(), "licensee not found", later);
+        assertThat(due()).isEmpty();
+
+        ledger.customer("s", "P1", "c1", null, Map.of());
+        assertThat(due()).hasSize(1);
+
+        ledger.syncFailed(grant(), "Timeout", later);
+        ledger.customer("s", "P1", "c1", null, Map.of());
+        assertThat(due()).as("nothing new").isEmpty();
+    }
+
     // problems
+
+    @Test
+    void aKnownProblemTakesTheNewReasonWithoutBeingAnnounced() {
+        ledger.report(new Problem("k", "event", "s", "e1", "source not configured"), true);
+        ledger.report(new Problem("k", "event", "s", "e1", "unmapped product a"), true);
+
+        assertThat(ledger.problems()).extracting(Problem::reason).containsExactly("unmapped product a");
+        assertThat(changes()).hasSize(1);
+    }
 
     @Test
     void aProblemIsAnnouncedOnce(final CapturedOutput output) {
@@ -874,11 +899,11 @@ abstract class LedgerTest {
 
     @Test
     void aGroupIsReportedOnceAndOnlyIfNoneOfItHasAPurchase() {
-        revokeInGroup("s", "o1-a", "e1@m.yaml:3");
-        revokeInGroup("s", "o1-b", "e1@m.yaml:3");
-        revokeInGroup("s", "o2-a", "jane@x.test@m.yaml:3");
+        revokeInGroup("s", "o1-a", "group 1", "e1");
+        revokeInGroup("s", "o1-b", "group 1", "e1");
+        revokeInGroup("s", "o2-a", "group 2", "jane@x.test");
         // the same group of another source is another one
-        revokeInGroup("t", "o1-a", "e1@m.yaml:3");
+        revokeInGroup("t", "o1-a", "group 1", "e1");
         ledger.reportWaiting();
         assertThat(ledger.problems()).extracting(Problem::kind).containsOnly("waiting");
         assertThat(ledger.problems()).extracting(problem -> problem.source() + " " + problem.reference())
@@ -890,13 +915,13 @@ abstract class LedgerTest {
                 .containsExactlyInAnyOrder("s ***", "t e1");
     }
 
-    private void revokeInGroup(final String source, final String number, final String group) {
-        ledger.revoke(new RevocationRequest(source, number, null, "x", null, Report.GROUP, group));
+    private void revokeInGroup(final String source, final String number, final String group, final String event) {
+        ledger.revoke(new RevocationRequest(source, number, null, "x", null, Report.GROUP, group, event));
     }
 
     @Test
     void reportingWhatWaitsLeavesOtherProblemsAlone() {
-        ledger.revoke(new RevocationRequest("s", GRANT, "a", "x", 1, Report.NEVER, null));
+        ledger.revoke(new RevocationRequest("s", GRANT, "a", "x", 1, Report.NEVER, null, null));
         final Problem other = new Problem("k", "sync", "s", GRANT, "Timeout");
         ledger.report(other, false);
 
@@ -946,7 +971,7 @@ abstract class LedgerTest {
     }
 
     private static RevocationRequest refundRequest(final String reason, final Integer units) {
-        return new RevocationRequest("s", GRANT, "a", reason, units, Report.ALWAYS, null);
+        return new RevocationRequest("s", GRANT, "a", reason, units, Report.ALWAYS, null, null);
     }
 
     private void buy(final int bought) {

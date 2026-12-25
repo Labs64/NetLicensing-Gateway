@@ -193,7 +193,7 @@ public class MappingRunner {
             final String number = text(step.number(), variables);
             final String reason = step.reason() == null ? null : text(step.reason(), variables);
             ledger.revoke(new RevocationRequest(name, number, product, reason, units(step, variables),
-                    report(step, matchGroup), matchGroup));
+                    report(step, matchGroup), matchGroup, event.id()));
             revocations++;
             done("license.deactivate", number);
         }

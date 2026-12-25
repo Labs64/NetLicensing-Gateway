@@ -21,7 +21,12 @@ public interface EventSource {
      */
     boolean verify(byte[] body, UnaryOperator<String> header);
 
-    /** @throws IllegalArgumentException if the body is unreadable; the message holds no part of it */
+    /**
+     * The events are stored as JSON until they are applied, so their content has to consist of maps, lists, texts,
+     * numbers, booleans and null.
+     *
+     * @throws IllegalArgumentException if the body is unreadable; the message holds no part of it
+     */
     List<Event> parse(byte[] body);
 
     /** Whether events of this type mean anything to the source. */

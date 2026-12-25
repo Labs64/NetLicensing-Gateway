@@ -16,9 +16,13 @@ expect "$(./local/send-event.sh example samples/example/purchase.txt)" 200 "exam
 expect "$(FASTSPRING_WEBHOOK_SECRET=wrong ./local/send-event.sh fastspring samples/fastspring/order-completed.json)" 401 "bad signature"
 expect "$(curl -s -o /dev/null -w '%{http_code}' "$GATEWAY/fastspring/log/P001")" 404 "old log endpoint"
 
-created=$(curl -s -X POST "$FAKE/__admin/requests/count" -d '{"method":"POST","urlPath":"/core/v2/rest/license"}' \
-    | tr -dc '0-9')
-# 5 from the FastSpring order, 2 from the example purchase
+# 5 from the FastSpring order, 2 from the example purchase; they are created shortly after the answer
+for _ in $(seq 20); do
+    created=$(curl -s -X POST "$FAKE/__admin/requests/count" \
+        -d '{"method":"POST","urlPath":"/core/v2/rest/license"}' | tr -dc '0-9')
+    [ "$created" -ge 7 ] && break
+    sleep 1
+done
 expect "$created" 7 "licenses created"
 expect "$(docker compose exec -T gateway id -u)" 10001 "non-root user"
 echo "OK"

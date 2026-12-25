@@ -14,6 +14,12 @@ spring:
       add-mappings: false
 
 management:
+  health:
+    # only the database counts: restarting the container does not help against an outage elsewhere
+    defaults:
+      enabled: false
+    db:
+      enabled: true
   endpoints:
     access:
       default: none
@@ -23,6 +29,8 @@ management:
   endpoint:
     health:
       access: read-only
+      probes:
+        enabled: false
 
 gateway:
   netlicensing:
@@ -30,6 +38,8 @@ gateway:
     api-key: ${NETLICENSING_API_KEY:}
     timeout: ${NETLICENSING_TIMEOUT:30s}
   mappings-dir: ${GATEWAY_MAPPINGS_DIR:}
+  # days to keep the content of applied events, and delivered changes
+  event-retention: ${GATEWAY_EVENT_RETENTION:30}
   data-dir: ${GATEWAY_DATA_DIR:/data}
   database:
     url: ${GATEWAY_DATABASE_URL:}

@@ -33,6 +33,15 @@ public final class Databases {
                 server.getJdbcUrl().replace("/" + server.getDatabaseName(), "/" + name)));
     }
 
+    /** As PostgreSQL waits for a lock without end by default. */
+    public static DataSource postgresWithLockTimeout() {
+        final DataSource database = postgres();
+        final JdbcClient jdbc = JdbcClient.create(database);
+        final String name = jdbc.sql("SELECT current_database()").query(String.class).single();
+        jdbc.sql("ALTER DATABASE " + name + " SET lock_timeout = '1s'").update();
+        return database;
+    }
+
     /** One server for the whole test run; Testcontainers removes it when the JVM ends. */
     public static synchronized PostgreSQLContainer postgresServer() {
         if (postgres == null) {

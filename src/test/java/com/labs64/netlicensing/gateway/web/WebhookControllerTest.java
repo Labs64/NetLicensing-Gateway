@@ -7,6 +7,7 @@ import static com.github.tomakehurst.wiremock.client.WireMock.get;
 import static com.github.tomakehurst.wiremock.client.WireMock.post;
 import static com.github.tomakehurst.wiremock.client.WireMock.urlPathMatching;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
 
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -26,6 +27,9 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.health.actuate.endpoint.CompositeHealthDescriptor;
+import org.springframework.boot.health.actuate.endpoint.HealthEndpoint;
+import org.springframework.boot.health.contributor.Status;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
@@ -73,6 +77,9 @@ class WebhookControllerTest {
 
     @Autowired
     private JdbcClient jdbc;
+
+    @Autowired
+    private HealthEndpoint health;
 
     @BeforeEach
     void netLicensing() {
@@ -136,45 +143,81 @@ class WebhookControllerTest {
     }
 
     @Test
-    void allProcessedIs200WithEmptyBody() throws Exception {
-        final HttpResponse<String> response = sendBatch(batch(event("e1", "a")));
+    void anEventIdOver500CharactersIs400() throws Exception {
+        assertThat(sendBatch(batch(event("fits", "a"), event("x".repeat(501), "a"))).statusCode()).isEqualTo(400);
+
+        assertThat(jdbc.sql("SELECT COUNT(*) FROM event WHERE event_id = 'fits'").query(Integer.class).single())
+                .as("saved of that request").isZero();
+        assertThat(sendBatch(batch(event("x".repeat(500), "a"))).statusCode()).isEqualTo(200);
+    }
+
+    @Test
+    void savedEventsAre200WithAnEmptyBodyAndLicensedSoonAfter() throws Exception {
+        final HttpResponse<String> response = sendBatch(batch(event("first", "a"), event("second", "a")));
 
         assertThat(response.statusCode()).isEqualTo(200);
         assertThat(response.body()).isEmpty();
+        awaitLicense("o-first");
+        awaitLicense("o-second");
     }
 
     @Test
-    void oneFailureDoesNotStopOthers() throws Exception {
-        final HttpResponse<String> response = sendBatch(batch(event("e1", "zzz"), event("e2", "a"),
-                "{\"id\":\"e3\",\"type\":\"other\"}", "{\"id\":\"e4\",\"type\":\"buy\",\"test\":true}"));
+    void theAnswerDoesNotDependOnWhatBecomesOfTheEvents() throws Exception {
+        final HttpResponse<String> response = sendBatch(batch(event("unmapped", "zzz"), event("mapped", "a"),
+                "{\"id\":\"unhandled\",\"type\":\"other\"}", "{\"id\":\"skipped\",\"type\":\"buy\",\"test\":true}"));
 
-        assertThat(response.statusCode()).isEqualTo(202);
-        assertThat(response.body()).isEqualTo("e2\ne3\ne4");
+        assertThat(response.statusCode()).isEqualTo(200);
+        assertThat(response.body()).isEmpty();
+        awaitLicense("o-mapped");
+        await().untilAsserted(() -> assertThat(jdbc.sql("""
+                SELECT event_id || ' ' || state FROM event
+                WHERE event_id IN ('unmapped', 'mapped', 'unhandled', 'skipped') ORDER BY id
+                """).query(String.class).list())
+                .containsExactly("unmapped FAILED", "mapped APPLIED", "unhandled IGNORED", "skipped IGNORED"));
     }
 
     @Test
-    void aFailedEventLeavesNothingBehind() throws Exception {
-        final String failing = event("e1", "zzz").replace("acc1", "acc-failed");
+    void anEventThatFailsIs200AndLeavesNothingBehind() throws Exception {
+        final String failing = event("failing", "zzz").replace("acc1", "acc-failed");
 
-        assertThat(sendBatch(batch(failing, event("e2", "a"))).statusCode()).isEqualTo(202);
+        assertThat(sendBatch(batch(failing)).statusCode()).isEqualTo(200);
 
-        assertThat(jdbc.sql("SELECT number FROM customer").query(String.class).list()).contains("acc1")
-                .doesNotContain("acc-failed");
+        await().until(() -> "FAILED".equals(jdbc.sql("SELECT state FROM event WHERE event_id = 'failing'")
+                .query(String.class).single()));
+        assertThat(jdbc.sql("SELECT number FROM customer").query(String.class).list()).doesNotContain("acc-failed");
     }
 
     @Test
-    void aNetLicensingOutageDoesNotFailTheRequest() throws Exception {
+    void healthFollowsTheDatabaseNotNetLicensing() throws Exception {
         NLIC.stubFor(any(anyUrl()).willReturn(NlicStubs.error(500, "ServiceException", "down")));
 
         assertThat(sendBatch(batch(event("outage", "a"))).statusCode()).isEqualTo(200);
 
-        assertThat(jdbc.sql("SELECT dirty, last_error FROM license_grant WHERE number = 'o-outage'").query()
-                .singleRow()).containsEntry("dirty", true).containsEntry("last_error", "500 ServiceException");
+        await().untilAsserted(() -> assertThat(jdbc.sql(
+                "SELECT dirty, last_error FROM license_grant WHERE number = 'o-outage'").query().singleRow())
+                .containsEntry("dirty", true).containsEntry("last_error", "500 ServiceException"));
+        assertThat(health.health().getStatus()).isEqualTo(Status.UP);
+        assertThat(((CompositeHealthDescriptor) health.health()).getComponents()).containsOnlyKeys("db");
     }
 
+    /** As if it was full or not reachable: whatever goes wrong, the source has to send the event again. */
     @Test
-    void allFailedIs500() throws Exception {
-        assertThat(sendBatch(batch(event("e1", "zzz"))).statusCode()).isEqualTo(500);
+    void aFailingDatabaseIs500(final CapturedOutput output) throws Exception {
+        final String body = batch(event("unlucky", "a"));
+        jdbc.sql("ALTER TABLE event RENAME TO event_away").update();
+        final HttpResponse<String> response;
+        try {
+            response = sendBatch(body);
+        } finally {
+            jdbc.sql("ALTER TABLE event_away RENAME TO event").update();
+        }
+
+        assertThat(response.statusCode()).isEqualTo(500);
+        assertThat(output.getAll()).contains("not saved: BadSqlGrammarException")
+                .doesNotContain("jane@x.test", "Jane Buyer", "INSERT INTO");
+
+        assertThat(sendBatch(body).statusCode()).isEqualTo(200);
+        awaitLicense("o-unlucky");
     }
 
     @Test
@@ -183,27 +226,37 @@ class WebhookControllerTest {
     }
 
     @Test
-    void allOrNothingSourceAnswers200Or500() throws Exception {
-        assertThat(send("test-single", "X-Token", TOKEN, "id=e1&type=buy&acc=acc1&order=o1&p=a").statusCode())
+    void aFormWithATokenIsAcceptedToo() throws Exception {
+        assertThat(send("test-single", "X-Token", TOKEN, "id=f1&type=buy&acc=acc1&order=o-form&p=a").statusCode())
                 .isEqualTo(200);
-        assertThat(send("test-single", "X-Token", TOKEN, "id=e1&type=buy&acc=acc1&order=o1&p=zzz").statusCode())
-                .isEqualTo(500);
-        assertThat(send("test-single", "X-Token", "wrong", "id=e1").statusCode()).isEqualTo(401);
+        awaitLicense("o-form");
+        assertThat(send("test-single", "X-Token", "wrong", "id=f2").statusCode()).isEqualTo(401);
     }
 
     @Test
     void secretsAndBuyerDataNeverLeak(final CapturedOutput output) throws Exception {
-        final String body = batch(event("e1", "a"), event("e2", "zzz"));
+        final String body = batch(event("leak", "a"), event("leak-unmapped", "zzz"));
         final StringBuilder seen = new StringBuilder(sendBatch(body).body());
+        awaitLicense("o-leak");
         for (final int status : new int[] { 400, 500 }) {
             NLIC.stubFor(any(anyUrl()).willReturn(
                     NlicStubs.error(status, "IllegalArgumentException", "jane@x.test Jane Buyer " + API_KEY)));
             // a new event, as nothing is sent for one that is applied already
             seen.append(sendBatch(batch(event("leak-" + status, "a"))).body());
+            await().until(() -> output.getAll().contains(
+                    "number=o-leak-" + status + " sync failed: " + status + " IllegalArgumentException"));
         }
         seen.append(send("test-batch", "X-Sig", "forged-signature", body).body());
 
-        assertThat(seen.append(output.getAll()).toString()).contains("IllegalArgumentException").doesNotContain(
+        assertThat(seen.append(output.getAll()).toString()).contains("unmapped product zzz").doesNotContain(
                 SECRET, TOKEN, API_KEY, sign(body), "forged-signature", "jane@x.test", "Jane Buyer");
+    }
+
+    /** Licenses are created after the answer. */
+    private void awaitLicense(final String number) {
+        await().until(() -> jdbc.sql("""
+                SELECT EXISTS (SELECT 1 FROM license_unit u JOIN license_grant g ON g.id = u.grant_id
+                    WHERE g.number = ? AND u.state = 'ACTIVE')
+                """).param(number).query(Boolean.class).single());
     }
 }

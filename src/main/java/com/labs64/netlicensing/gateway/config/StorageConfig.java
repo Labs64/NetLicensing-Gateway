@@ -18,8 +18,12 @@ import org.springframework.context.annotation.Configuration;
 @Configuration(proxyBeanMethods = false)
 public class StorageConfig {
 
-    /** Makes the built-in database take the same SQL as PostgreSQL and write every commit to disk at once. */
-    public static final String H2_OPTIONS = ";MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE;WRITE_DELAY=0";
+    /**
+     * Makes the built-in database take the same SQL as PostgreSQL and write every commit to disk at once. It does not
+     * close itself when the JVM ends, as the worker may still need it then: Spring closes it after that.
+     */
+    public static final String H2_OPTIONS =
+            ";MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE;WRITE_DELAY=0;DB_CLOSE_ON_EXIT=FALSE";
 
     private static final Log LOG = LogFactory.getLog(StorageConfig.class);
 

@@ -8,7 +8,7 @@ import java.util.Optional;
 import java.util.TreeSet;
 import java.util.function.Supplier;
 
-/** NetLicensing as far as the Gateway can tell. */
+/** NetLicensing as far as the Gateway can tell. Can be called by several threads. */
 public class InMemoryLicensing implements Licensing {
 
     public static final class Stored {
@@ -40,7 +40,7 @@ public class InMemoryLicensing implements Licensing {
     /** How many calls were made, failed ones included. */
     public int calls;
 
-    public TreeSet<String> activeLicenses() {
+    public synchronized TreeSet<String> activeLicenses() {
         final TreeSet<String> numbers = new TreeSet<>();
         licenses.forEach((number, license) -> {
             if (license.active) {
@@ -108,7 +108,7 @@ public class InMemoryLicensing implements Licensing {
         });
     }
 
-    private <T> T call(final Supplier<T> call) {
+    private synchronized <T> T call(final Supplier<T> call) {
         calls++;
         if (offline || calls > failAfter) {
             if (!offline && answersLost) {

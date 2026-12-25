@@ -6,6 +6,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.Supplier;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -26,9 +27,10 @@ class LicenseeSync {
 
     private final JsonMapper json = JsonMapper.builder().build();
     private final Ledger ledger;
-    private final Licensing licensing;
+    private final Supplier<Licensing> licensing;
 
-    LicenseeSync(final Ledger ledger, final Licensing licensing) {
+    /** @param licensing asked before each call */
+    LicenseeSync(final Ledger ledger, final Supplier<Licensing> licensing) {
         this.ledger = ledger;
         this.licensing = licensing;
     }
@@ -38,7 +40,7 @@ class LicenseeSync {
     }
 
     void sync(final Account account, final Customer customer) {
-        final Optional<LicenseeState> found = licensing.findLicensee(account, customer.number());
+        final Optional<LicenseeState> found = licensing.get().findLicensee(account, customer.number());
         final LicenseeState licensee = found.isPresent() ? found.get() : create(account, customer);
         if (licensee != null) {
             if (!customer.licenseeExists()) {
@@ -64,10 +66,10 @@ class LicenseeSync {
             properties.put("aliases", json.writeValueAsString(List.of(customer.alias())));
         }
         properties.putAll(customer.setProperties());
-        final CreateResult result = licensing.createLicensee(account, customer.productNumber(), customer.number(),
+        final CreateResult result = licensing.get().createLicensee(account, customer.productNumber(), customer.number(),
                 properties);
         if (result == CreateResult.EXISTS) {
-            return licensing.findLicensee(account, customer.number())
+            return licensing.get().findLicensee(account, customer.number())
                     .orElseThrow(() -> new SyncFailedException("alias already belongs to another licensee"));
         }
         ledger.licenseeExists(customer);
@@ -80,7 +82,7 @@ class LicenseeSync {
         changes.keySet().removeAll(licensee.properties().keySet());
         changes.putAll(customer.setProperties());
         changes.forEach((name, value) -> {
-            licensing.setLicenseeProperty(account, customer.number(), name, value);
+            licensing.get().setLicenseeProperty(account, customer.number(), name, value);
             done("licensee.setProperty", customer, "updated");
         });
     }

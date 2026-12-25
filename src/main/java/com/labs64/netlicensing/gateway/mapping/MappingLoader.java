@@ -59,16 +59,13 @@ public final class MappingLoader {
                     : InputFormat.JSON;
             final Events events = events(required(top, root, "events"));
             if (top.containsKey("ack")) {
+                choice(top.get("ack"), Map.of("all-or-nothing", true, "processed-ids", true));
                 LOG.warn("{}: ack has no effect since 3.1 and can be removed", at(top.get("ack")));
             }
-            final AckMode ack = top.containsKey("ack")
-                    ? choice(top.get("ack"),
-                            Map.of("all-or-nothing", AckMode.ALL_OR_NOTHING, "processed-ids", AckMode.PROCESSED_IDS))
-                    : AckMode.ALL_OR_NOTHING;
             final Map<String, List<Step>> on = new LinkedHashMap<>();
             entries(required(top, root, "on"), "on").forEach(
                     (type, node) -> on.put(type, steps(node, Set.of("event", "config"))));
-            return new Mapping(source, verify, input, events, ack, on);
+            return new Mapping(source, verify, input, events, on);
         }
 
         private Verify verify(final Node node) {

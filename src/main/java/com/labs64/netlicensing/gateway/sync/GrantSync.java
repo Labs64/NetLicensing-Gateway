@@ -7,6 +7,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CancellationException;
 import java.util.function.Consumer;
 
 import org.slf4j.Logger;
@@ -41,37 +42,51 @@ public class GrantSync {
     private final Licensing licensing;
     private final Accounts accounts;
     private final LicenseeSync licensees;
+    private Runnable beforeCall = () -> {
+    };
 
     public GrantSync(final Ledger ledger, final Licensing licensing, final Accounts accounts) {
         this.ledger = ledger;
         this.licensing = licensing;
         this.accounts = accounts;
-        this.licensees = new LicenseeSync(ledger, licensing);
+        this.licensees = new LicenseeSync(ledger, this::netLicensing);
+    }
+
+    /**
+     * @param hook runs right before each call to NetLicensing. With a {@link CancellationException} it ends the sync:
+     *             the exception reaches the caller, no failure is recorded, and the rest stays due
+     */
+    public void beforeEachCall(final Runnable hook) {
+        this.beforeCall = hook;
+    }
+
+    private Licensing netLicensing() {
+        beforeCall.run();
+        return licensing;
     }
 
     /**
      * Syncs the next grant that is due or, if there is none, the next customer. A failure is recorded and the same is
      * due again later.
      *
-     * @return false if nothing is due
+     * @return false if nothing is due, or if a database lock was in the way: then the same is still due, and the caller
+     *         should pause before the next try
      */
     public boolean syncNext(final Instant now) {
         final List<Grant> grants = ledger.dueGrants(now, 1);
         if (!grants.isEmpty()) {
-            syncGrant(grants.getFirst(), now);
-            return true;
+            return syncGrant(grants.getFirst(), now);
         }
         final List<Customer> customers = ledger.dueCustomers(now, 1);
         if (!customers.isEmpty()) {
-            syncCustomer(customers.getFirst(), now);
-            return true;
+            return syncCustomer(customers.getFirst(), now);
         }
         return false;
     }
 
-    private void syncGrant(final Grant grant, final Instant now) {
+    private boolean syncGrant(final Grant grant, final Instant now) {
         final String key = "sync:" + grant.source() + ":" + grant.number();
-        attempt(grant.source(), grant.number(), () -> {
+        return attempt(grant.source(), grant.number(), () -> {
             bringInLine(grant);
             // first, as nobody would do it once the grant is no longer due
             ledger.resolve(key);
@@ -83,8 +98,8 @@ public class GrantSync {
         });
     }
 
-    private void syncCustomer(final Customer customer, final Instant now) {
-        attempt(customer.source(), customer.number(), () -> licensees.sync(account(customer.source()), customer),
+    private boolean syncCustomer(final Customer customer, final Instant now) {
+        return attempt(customer.source(), customer.number(), () -> licensees.sync(account(customer.source()), customer),
                 reason -> {
                     final int attempts = customer.attempts() + 1;
                     ledger.customerFailed(customer, reason, now.plus(Backoff.delay(attempts)));
@@ -93,8 +108,11 @@ public class GrantSync {
                 });
     }
 
-    /** @param failed gets a reason code */
-    private static void attempt(final String source, final String number, final Runnable work,
+    /**
+     * @param failed gets a reason code
+     * @return false if a database lock was in the way
+     */
+    private static boolean attempt(final String source, final String number, final Runnable work,
             final Consumer<String> failed) {
         try {
             final String reason = failureOf(work);
@@ -102,9 +120,11 @@ public class GrantSync {
                 LOG.warn("source={} number={} sync failed: {}", source, mask(number), reason);
                 failed.accept(reason);
             }
+            return true;
         } catch (final PessimisticLockingFailureException e) {
             // another transaction was in the way; nothing is recorded, so it is still due
             LOG.warn("source={} number={} sync interrupted by a database lock", source, mask(number));
+            return false;
         }
     }
 
@@ -112,7 +132,7 @@ public class GrantSync {
         try {
             work.run();
             return null;
-        } catch (final PessimisticLockingFailureException e) {
+        } catch (final PessimisticLockingFailureException | CancellationException e) {
             throw e;
         } catch (final SyncFailedException e) {
             return e.getMessage();
@@ -181,7 +201,7 @@ public class GrantSync {
 
     private Map<String, String> licenseProperties(final Account account, final Grant grant) {
         final Map<String, String> properties = new LinkedHashMap<>(grant.properties());
-        if (licensing.isTimeVolume(account, grant.template())) {
+        if (netLicensing().isTimeVolume(account, grant.template())) {
             properties.put("startDate", "now");
         }
         return properties;
@@ -189,12 +209,12 @@ public class GrantSync {
 
     private void create(final Account account, final Grant grant, final int n, final Map<String, String> properties) {
         final String number = grant.license(n);
-        final CreateResult result = licensing.createLicense(account, grant.customer(), grant.template(), number,
+        final CreateResult result = netLicensing().createLicense(account, grant.customer(), grant.template(), number,
                 new LinkedHashMap<>(properties));
         if (result == CreateResult.CREATED) {
             ledger.unitCreated(grant, n);
         } else {
-            recordFound(grant, n, licensing.findLicense(account, number)
+            recordFound(grant, n, netLicensing().findLicense(account, number)
                     .orElseThrow(() -> new SyncFailedException("license exists but was not found")));
         }
         done(grant.source(), "license.create", number, result.name());
@@ -205,7 +225,7 @@ public class GrantSync {
         final String reason = ledger.unitDeactivating(grant, n);
         String outcome = "deactivated";
         try {
-            licensing.deactivateLicense(account, number, reason.isEmpty() ? null : reason);
+            netLicensing().deactivateLicense(account, number, reason.isEmpty() ? null : reason);
         } catch (final LicensingException e) {
             if (!e.isNotFound()) {
                 throw e;
@@ -230,7 +250,7 @@ public class GrantSync {
         if (n > grant.bought()) {
             return false;
         }
-        final Optional<LicenseState> license = licensing.findLicense(account, grant.license(n));
+        final Optional<LicenseState> license = netLicensing().findLicense(account, grant.license(n));
         if (license.isEmpty()) {
             return false;
         }

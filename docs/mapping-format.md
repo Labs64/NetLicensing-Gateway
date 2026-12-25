@@ -67,6 +67,8 @@ licensed and the renewal is not.
 
 ## Rules
 
+- `events.id` must be different for every event of the source. A second event with the same id counts as a repetition and
+  changes nothing, so a purchase and its refund must not share one. At most 500 characters.
 - Derive numbers from the source's own ids. A repeated event then creates nothing new, and an existing license is never
   re-activated.
 - A `product` that is ignored is skipped; one that is neither mapped nor ignored fails the event.

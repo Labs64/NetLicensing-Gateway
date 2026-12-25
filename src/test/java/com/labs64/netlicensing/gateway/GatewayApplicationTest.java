@@ -8,13 +8,18 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.file.Path;
 
+import javax.sql.DataSource;
+
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+
+import com.zaxxer.hikari.HikariDataSource;
 
 // closes the database before its directory is removed
 @DirtiesContext
@@ -27,6 +32,9 @@ class GatewayApplicationTest {
     @LocalServerPort
     private int port;
 
+    @Autowired
+    private DataSource dataSource;
+
     @DynamicPropertySource
     static void properties(final DynamicPropertyRegistry registry) {
         registry.add("gateway.data-dir", dataDir::toString);
@@ -38,6 +46,14 @@ class GatewayApplicationTest {
 
         assertThat(response.statusCode()).isEqualTo(200);
         assertThat(response.body()).contains("\"UP\"");
+    }
+
+    @Test
+    @DirtiesContext
+    void healthIsDownWithoutTheDatabase() throws Exception {
+        ((HikariDataSource) dataSource).close();
+
+        assertThat(get("/actuator/health").statusCode()).isEqualTo(503);
     }
 
     @Test

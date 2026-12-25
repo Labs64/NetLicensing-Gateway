@@ -1,0 +1,316 @@
+package com.labs64.netlicensing.gateway.worker;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.awaitility.Awaitility.await;
+
+import java.sql.Connection;
+import java.sql.SQLException;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+
+import javax.sql.DataSource;
+
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.jdbc.datasource.DelegatingDataSource;
+
+import com.labs64.netlicensing.gateway.inbox.ExampleInbox;
+import com.labs64.netlicensing.gateway.ledger.Ledger;
+import com.labs64.netlicensing.gateway.ledger.Problem;
+import com.labs64.netlicensing.gateway.licensing.Account;
+import com.labs64.netlicensing.gateway.licensing.CreateResult;
+import com.labs64.netlicensing.gateway.licensing.InMemoryLicensing;
+import com.labs64.netlicensing.gateway.sync.GrantSync;
+
+@ExtendWith(OutputCaptureExtension.class)
+abstract class WorkerTest {
+
+    private static final Duration LONG = Duration.ofSeconds(40);
+
+    /** One container: receives events and works on them if it holds the lease. */
+    private final class Container {
+
+        final ExampleInbox shop;
+        final Worker worker;
+
+        Container(final DataSource storage, final String owner, final Lease lease, final InMemoryLicensing licensing) {
+            shop = new ExampleInbox(storage, "a=E1");
+            final Ledger ledger = new Ledger(storage);
+            worker = new Worker(owner, shop.inbox, new GrantSync(ledger, licensing, ExampleInbox.accounts()), ledger,
+                    lease, new Housekeeping(storage, 30));
+            containers.add(this);
+        }
+
+        Container(final String owner, final InMemoryLicensing licensing) {
+            this(database, owner, new Lease(database), licensing);
+        }
+
+        Container started() {
+            worker.start();
+            return this;
+        }
+    }
+
+    private final List<Container> containers = new ArrayList<>();
+    private final InMemoryLicensing nlic = new InMemoryLicensing();
+    private DataSource database;
+    private JdbcClient jdbc;
+
+    abstract DataSource database();
+
+    @BeforeEach
+    void open() {
+        database = database();
+        jdbc = JdbcClient.create(database);
+    }
+
+    @AfterEach
+    void stop() {
+        containers.forEach(container -> container.worker.stop());
+    }
+
+    @Test
+    void twoWorkersHaveTheResultOfOne() {
+        haveTheResultOfOne(new Container("a", nlic).started(), new Container("b", nlic).started());
+    }
+
+    /** As after a lease that ran out while its owner was still busy. */
+    @Test
+    void twoWorkersThatBothThinkTheyHoldTheLeaseDoNoHarm() {
+        final Lease shared = new Lease(database) {
+            @Override
+            public boolean acquire(final String owner, final Instant now) {
+                return true;
+            }
+        };
+
+        haveTheResultOfOne(new Container(database, "a", shared, nlic).started(),
+                new Container(database, "b", shared, nlic).started());
+    }
+
+    private void haveTheResultOfOne(final Container first, final Container second) {
+        for (int order = 1; order <= 50; order++) {
+            // the source sends every event twice, and any container may get it
+            (order % 2 == 0 ? first : second).shop.buy("o" + order, "a", 2);
+            (order % 3 == 0 ? first : second).shop.buy("o" + order, "a", 2);
+        }
+
+        await().atMost(LONG).until(this::nothingIsLeft);
+
+        assertThat(jdbc.sql("SELECT DISTINCT state FROM event").query(String.class).list())
+                .containsExactly("APPLIED");
+        assertThat(nlic.licenses).hasSize(100);
+        assertThat(nlic.activeLicenses()).hasSize(100);
+        assertThat(changes()).hasSize(100).doesNotHaveDuplicates();
+        assertThat(new Ledger(database).problems()).isEmpty();
+    }
+
+    @Test
+    void whatAnotherContainerSavedIsFoundWithin5Seconds() {
+        new Container("a", nlic).started().shop.buy("o1", "a", 1);
+        await().atMost(LONG).until(this::nothingIsLeft);
+
+        // does no work itself, so nobody wakes the one that does
+        new Container("b", nlic).shop.buy("o2", "a", 1);
+
+        await().atMost(Duration.ofSeconds(6)).until(() -> nlic.activeLicenses().contains("o2-a-1"));
+    }
+
+    @Test
+    void whatWasSavedHereIsDoneAtOnce() {
+        final Container container = new Container("a", nlic).started();
+        for (int order = 1; order <= 3; order++) {
+            final String number = "o" + order;
+            container.shop.buy(number, "a", 1);
+            // three times less than the pause between two looks
+            await().atMost(Duration.ofSeconds(3)).until(() -> nlic.activeLicenses().contains(number + "-a-1"));
+            await().atMost(LONG).until(this::nothingIsLeft);
+        }
+    }
+
+    @Test
+    void aStopWaitsForTheRunningCallAndStartsNoOther() throws Exception {
+        final CountDownLatch called = new CountDownLatch(1);
+        final CountDownLatch answered = new CountDownLatch(1);
+        final List<Boolean> interrupted = new ArrayList<>();
+        final InMemoryLicensing slow = new InMemoryLicensing() {
+            @Override
+            public CreateResult createLicense(final Account account, final String licenseeNumber,
+                    final String templateNumber, final String number, final Map<String, String> properties) {
+                called.countDown();
+                try {
+                    interrupted.add(!answered.await(30, TimeUnit.SECONDS));
+                } catch (final InterruptedException e) {
+                    interrupted.add(true);
+                }
+                return super.createLicense(account, licenseeNumber, templateNumber, number, properties);
+            }
+        };
+        final Container container = new Container("a", slow).started();
+        container.shop.buy("o1", "a", 3);
+        assertThat(called.await(30, TimeUnit.SECONDS)).isTrue();
+
+        final CompletableFuture<Void> stop = CompletableFuture.runAsync(container.worker::stop);
+        assertThatThrownBy(() -> stop.get(500, TimeUnit.MILLISECONDS))
+                .isInstanceOf(TimeoutException.class);
+        assertThat(count("lease")).isEqualTo(1);
+        answered.countDown();
+        stop.get(30, TimeUnit.SECONDS);
+
+        assertThat(container.worker.isRunning()).isFalse();
+        assertThat(interrupted).containsExactly(false);
+        assertThat(slow.licenses).containsOnlyKeys("o1-a-1");
+        assertThat(jdbc.sql("SELECT n || ' ' || state FROM license_unit").query(String.class).list())
+                .containsExactly("1 ACTIVE");
+        assertThat(jdbc.sql("SELECT dirty, attempts FROM license_grant").query().singleRow())
+                .containsEntry("dirty", true).containsEntry("attempts", 0);
+        assertThat(count("lease")).as("free for another container").isZero();
+    }
+
+    @Test
+    void aStoppedWorkerTakesNoNewWork() {
+        final Container container = new Container("a", nlic).started();
+        container.shop.buy("o1", "a", 1);
+        await().atMost(LONG).until(this::nothingIsLeft);
+        container.worker.stop();
+
+        container.shop.buy("o2", "a", 1);
+        assertThat(nothingIsLeft()).isFalse();
+
+        container.worker.start();
+        await().atMost(LONG).until(this::nothingIsLeft);
+        assertThat(nlic.activeLicenses()).containsExactly("o1-a-1", "o2-a-1");
+    }
+
+    @Test
+    void aWorkerThatLostTheLeaseMakesNoFurtherCall() {
+        final InMemoryLicensing overtaken = new InMemoryLicensing() {
+            @Override
+            public CreateResult createLicense(final Account account, final String licenseeNumber,
+                    final String templateNumber, final String number, final Map<String, String> properties) {
+                if (number.endsWith("-1")) {
+                    jdbc.sql("UPDATE lease SET owner = 'other'").update();
+                }
+                return super.createLicense(account, licenseeNumber, templateNumber, number, properties);
+            }
+        };
+        new Container("a", overtaken).started().shop.buy("o1", "a", 3);
+        await().atMost(LONG).until(() -> count("license_unit") == 1);
+
+        await().during(Duration.ofSeconds(1)).atMost(Duration.ofSeconds(3))
+                .until(() -> overtaken.activeLicenses().equals(Set.of("o1-a-1")));
+        assertThat(jdbc.sql("SELECT dirty, attempts, last_error FROM license_grant").query().singleRow())
+                .containsEntry("dirty", true).containsEntry("attempts", 0).containsEntry("last_error", null);
+
+        jdbc.sql("DELETE FROM lease").update();
+        await().atMost(LONG).until(this::nothingIsLeft);
+        assertThat(overtaken.activeLicenses()).containsExactly("o1-a-1", "o1-a-2", "o1-a-3");
+    }
+
+    @Test
+    void failedEventsAreTriedAgainOnceAtTheStart() {
+        final ExampleInbox before = new ExampleInbox(database, "");
+        before.buy("o1", "a", 1);
+        before.buy("o2", "b", 1);
+        before.applyAll();
+        assertThat(states()).containsExactly("FAILED", "FAILED");
+        final ExampleInbox after = new Container("a", nlic).started().shop;
+
+        await().atMost(LONG).until(() -> states().equals(List.of("APPLIED", "FAILED")) && nothingIsLeft());
+
+        // another round
+        after.buy("o3", "a", 1);
+        await().atMost(LONG).until(() -> nlic.activeLicenses().contains("o3-a-1"));
+        assertThat(states()).containsExactly("APPLIED", "FAILED", "APPLIED");
+    }
+
+    @Test
+    void aRefundIsReportedAsWaitingOnlyIfItsOrderIsNotThere(final CapturedOutput output) {
+        final Container container = new Container("a", nlic);
+        container.shop.refund("o1", "a");
+        container.shop.refund("o2", "a");
+        container.shop.buy("o1", "a", 1);
+        final Ledger ledger = new Ledger(database);
+
+        container.started();
+        await().atMost(LONG).until(() -> !ledger.problems().isEmpty());
+
+        assertThat(ledger.problems()).extracting(Problem::reference).containsExactly("o2-a");
+        assertThat(output.getAll()).doesNotContain("reference=o1-a");
+
+        container.shop.buy("o2", "a", 1);
+        await().atMost(LONG).until(() -> ledger.problems().isEmpty());
+        assertThat(nlic.activeLicenses()).isEmpty();
+    }
+
+    @Test
+    void theWorkerSurvivesAnOutageOfTheDatabase(final CapturedOutput output) {
+        final boolean[] down = { false };
+        final DataSource storage = new DelegatingDataSource(database) {
+            @Override
+            public Connection getConnection() throws SQLException {
+                if (down[0]) {
+                    throw new SQLException("secret");
+                }
+                return super.getConnection();
+            }
+        };
+        final Container container = new Container(storage, "a", new Lease(storage), nlic).started();
+        container.shop.buy("o1", "a", 1);
+        await().atMost(LONG).until(this::nothingIsLeft);
+
+        down[0] = true;
+        container.worker.wake();
+        await().atMost(LONG).until(() -> output.getAll().contains("CannotGetJdbcConnectionException"));
+        down[0] = false;
+        container.shop.buy("o2", "a", 1);
+
+        await().atMost(LONG).until(this::nothingIsLeft);
+        assertThat(nlic.activeLicenses()).containsExactly("o1-a-1", "o2-a-1");
+        assertThat(output.getAll()).doesNotContain("secret");
+    }
+
+    @Test
+    void openProblemsAreSummedUp(final CapturedOutput output) {
+        new Container("a", nlic).started().shop.buy("o1", "b", 1);
+
+        // the hourly look may just have been taken, but not before the failed event of this start
+        await().atMost(LONG).until(() -> states().equals(List.of("FAILED")));
+        containers.getFirst().worker.stop();
+        new Container("a", nlic).started();
+        await().atMost(LONG).until(() -> output.getAll().contains("need attention"));
+    }
+
+    private boolean nothingIsLeft() {
+        return jdbc.sql("""
+                SELECT NOT EXISTS (SELECT 1 FROM event WHERE state = 'NEW')
+                    AND NOT EXISTS (SELECT 1 FROM license_grant WHERE dirty)
+                """).query(Boolean.class).single();
+    }
+
+    private List<String> states() {
+        return jdbc.sql("SELECT state FROM event ORDER BY id").query(String.class).list();
+    }
+
+    private List<String> changes() {
+        return jdbc.sql("SELECT license FROM change_log WHERE type = 'license.created'").query(String.class).list();
+    }
+
+    private int count(final String table) {
+        return jdbc.sql("SELECT COUNT(*) FROM " + table).query(Integer.class).single();
+    }
+}

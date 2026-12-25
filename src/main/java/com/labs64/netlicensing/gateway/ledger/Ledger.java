@@ -1,12 +1,11 @@
 package com.labs64.netlicensing.gateway.ledger;
 
+import static com.labs64.netlicensing.gateway.support.Jdbc.utc;
 import static com.labs64.netlicensing.gateway.support.SafeLog.mask;
 
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Instant;
-import java.time.OffsetDateTime;
-import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -22,12 +21,11 @@ import javax.sql.DataSource;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.simple.JdbcClient;
-import org.springframework.jdbc.datasource.DataSourceTransactionManager;
-import org.springframework.jdbc.support.SQLErrorCodeSQLExceptionTranslator;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.support.TransactionTemplate;
+
+import com.labs64.netlicensing.gateway.support.Jdbc;
 
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.json.JsonMapper;
@@ -55,11 +53,8 @@ public class Ledger implements LedgerWriter {
     private final TransactionTemplate transaction;
 
     public Ledger(final DataSource dataSource) {
-        final JdbcTemplate template = new JdbcTemplate(dataSource);
-        // the default one does not recognise a lock timeout of either database
-        template.setExceptionTranslator(new SQLErrorCodeSQLExceptionTranslator(dataSource));
-        this.jdbc = JdbcClient.create(template);
-        this.transaction = new TransactionTemplate(new DataSourceTransactionManager(dataSource));
+        this.jdbc = Jdbc.client(dataSource);
+        this.transaction = Jdbc.transaction(dataSource);
     }
 
     /** The same operations, remembering which grants the event touched. */
@@ -80,7 +75,9 @@ public class Ledger implements LedgerWriter {
                     WHERE source = :source AND number = :number
                     """).param("product", productNumber).param("alias", alias)
                     .param("source", source).param("number", number).update();
-            if (!known.licenseeExists() && alias != null && !alias.equals(known.alias())) {
+            final boolean named = productNumber != null && known.productNumber() == null;
+            final boolean otherAlias = alias != null && !alias.equals(known.alias());
+            if (!known.licenseeExists() && (named || otherAlias)) {
                 tryAgainNow(source, number);
             }
             final Map<String, String> merged = new LinkedHashMap<>(known.properties());
@@ -168,10 +165,11 @@ public class Ledger implements LedgerWriter {
             final String reason = request.reason() == null ? "" : request.reason();
             lockGrant(request.source(), request.grantNumber());
             final boolean changed = jdbc.sql("""
-                    INSERT INTO revocation (source, grant_number, product, reason, units, report, match_group)
-                    VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING
+                    INSERT INTO revocation (source, grant_number, product, reason, units, report, match_group,
+                        event_id)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING
                     """).params(request.source(), request.grantNumber(), request.product(), reason, request.units(),
-                            request.report().name(), request.matchGroup())
+                            request.report().name(), request.matchGroup(), request.eventId())
                     .update() == 1
                     || raise(request.source(), request.grantNumber(), reason, request.units());
             if (changed && jdbc.sql("""
@@ -188,7 +186,7 @@ public class Ledger implements LedgerWriter {
     public List<Grant> dueGrants(final Instant now, final int limit) {
         return jdbc.sql("""
                 SELECT * FROM license_grant
-                WHERE dirty AND (next_attempt_at IS NULL OR next_attempt_at <= :now) 
+                WHERE dirty AND (next_attempt_at IS NULL OR next_attempt_at <= :now)
                 ORDER BY next_attempt_at NULLS FIRST, id LIMIT :limit
                 """).param("now", utc(now)).param("limit", limit).query(this::readGrant).list();
     }
@@ -369,7 +367,7 @@ public class Ledger implements LedgerWriter {
     // problems
 
     /**
-     * Does nothing while the problem is already known.
+     * While the problem is known already, only its reason is kept up to date.
      *
      * @param announce whether other systems hear about it
      */
@@ -381,6 +379,8 @@ public class Ledger implements LedgerWriter {
                     VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING
                     """).params(problem.key(), problem.kind(), problem.source(), problem.reference(),
                             problem.reason(), utc(now)).update() == 0) {
+                jdbc.sql("UPDATE problem SET reason = ? WHERE problem_key = ?")
+                        .params(problem.reason(), problem.key()).update();
                 return;
             }
             LOG.error("source={} kind={} reference={} reason={}", problem.source(), problem.kind(),
@@ -409,14 +409,11 @@ public class Ledger implements LedgerWriter {
                     """).query((row, index) -> waiting("grant", row.getString(1), row.getString(2),
                             row.getString(2))).list());
             waiting.addAll(jdbc.sql("""
-                    SELECT r.source, r.match_group FROM revocation r
+                    SELECT r.source, r.match_group, MIN(r.event_id) FROM revocation r
                     LEFT JOIN license_grant g ON g.source = r.source AND g.number = r.grant_number
                     WHERE r.report = 'GROUP' GROUP BY r.source, r.match_group HAVING COUNT(g.id) = 0
-                    """).query((row, index) -> {
-                        final String group = row.getString(2);
-                        // the event id, without the place of the loop
-                        return waiting("group", row.getString(1), group, group.substring(0, group.lastIndexOf('@')));
-                    }).list());
+                    """).query((row, index) -> waiting("group", row.getString(1), row.getString(2),
+                            row.getString(3))).list());
             final Set<String> keys = waiting.stream().map(Problem::key).collect(Collectors.toSet());
             jdbc.sql("SELECT problem_key FROM problem WHERE kind = 'waiting'").query(String.class).list().stream()
                     .filter(key -> !keys.contains(key)).forEach(this::resolve);
@@ -466,7 +463,7 @@ public class Ledger implements LedgerWriter {
                 """).params(known.source(), known.number()).update();
     }
 
-    /** Another alias may be what a failed sync of the customer, or of one of its grants, was waiting for. */
+    /** What is now known may be what a failed sync of the customer, or of one of its grants, was waiting for. */
     private void tryAgainNow(final String source, final String number) {
         jdbc.sql("UPDATE customer SET next_attempt_at = NULL WHERE source = ? AND number = ?")
                 .params(source, number).update();
@@ -568,11 +565,6 @@ public class Ledger implements LedgerWriter {
 
     private static Instant now() {
         return Instant.now().truncatedTo(ChronoUnit.MILLIS);
-    }
-
-    /** The drivers take no Instant. */
-    private static OffsetDateTime utc(final Instant instant) {
-        return instant.atOffset(ZoneOffset.UTC);
     }
 
     /** @param units how many units the revocation can still deactivate, null if any number */

@@ -7,7 +7,6 @@ events:
   id: event.id
   type: event.type
   skip: "!event.live && !config.acceptTestEvents"
-ack: processed-ids
 on:
 
   # First purchase: the FastSpring account is the licensee, one license per unit bought.

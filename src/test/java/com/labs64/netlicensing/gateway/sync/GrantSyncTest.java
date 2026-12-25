@@ -1,13 +1,16 @@
 package com.labs64.netlicensing.gateway.sync;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import javax.sql.DataSource;
 
@@ -575,7 +578,7 @@ abstract class GrantSyncTest {
 
             syncAll(NOW);
             // comes while the grant waits for its next attempt, or after it is done
-            ledger.revoke(new RevocationRequest("s", number, "a", "r1", 1, Report.ALWAYS, null));
+            ledger.revoke(new RevocationRequest("s", number, "a", "r1", 1, Report.ALWAYS, null, null));
             syncAll(NOW);
             final boolean stopped = server.calls > k;
             if (raised) {
@@ -708,6 +711,44 @@ abstract class GrantSyncTest {
         assertThat(grantRow(GRANT)).containsEntry("dirty", true).containsEntry("attempts", 0);
     }
 
+    // the hook
+
+    @Test
+    void theHookRunsBeforeEachCall() {
+        final AtomicInteger hooks = new AtomicInteger();
+        sync.beforeEachCall(() -> assertThat(hooks.getAndIncrement()).as("calls so far").isEqualTo(nlic.calls));
+        customer("jane@x.test", Map.of("tier", "gold"));
+        ledger.setProperty("s", "c1", "origin", "shop");
+        buy(GRANT, 3);
+        syncAll(NOW);
+        ledger.setProperty("s", "c1", "origin", "web");
+        refund("r1", 1);
+        syncAll(NOW);
+
+        assertThat(grantRow(GRANT)).containsEntry("last_error", null);
+        assertThat(nlic.activeLicenses()).hasSize(2);
+        assertThat(hooks).hasValue(nlic.calls);
+    }
+
+    @Test
+    void aHookThatCancelsLeavesTheGrantDue() {
+        final int[] allowed = { 4 };
+        sync.beforeEachCall(() -> {
+            if (allowed[0]-- == 0) {
+                throw new CancellationException();
+            }
+        });
+        customer(null, Map.of());
+        buy(GRANT, 3);
+
+        assertThatThrownBy(() -> sync.syncNext(NOW)).isInstanceOf(CancellationException.class);
+
+        assertThat(nlic.activeLicenses()).containsExactly("o1-a-1");
+        assertThat(unitStates()).containsExactly("1 ACTIVE");
+        assertThat(grantRow(GRANT)).containsEntry("dirty", true).containsEntry("attempts", 0)
+                .containsEntry("last_error", null).containsEntry("next_attempt_at", null);
+    }
+
     // buyer data
 
     @Test
@@ -716,7 +757,8 @@ abstract class GrantSyncTest {
         ledger.customer("s", "P1", address, address, Map.of("mail", address));
         ledger.grant(new GrantRequest("s", address, address, address, "E1", Map.of(), 2, true));
         syncAll(NOW);
-        ledger.revoke(new RevocationRequest("s", address, address, "asked by " + address, 1, Report.ALWAYS, null));
+        ledger.revoke(new RevocationRequest("s", address, address, "asked by " + address, 1, Report.ALWAYS, null,
+                null));
         nlic.offline = true;
         for (int attempt = 0; attempt < 5; attempt++) {
             syncAll(NOW.plusSeconds(3600L * attempt));
@@ -752,7 +794,7 @@ abstract class GrantSyncTest {
     }
 
     private void refund(final String reason, final Integer units) {
-        ledger.revoke(new RevocationRequest("s", GRANT, "a", reason, units, Report.ALWAYS, null));
+        ledger.revoke(new RevocationRequest("s", GRANT, "a", reason, units, Report.ALWAYS, null, null));
     }
 
     /** A license NetLicensing has had before, deactivated since. */
@@ -767,7 +809,8 @@ abstract class GrantSyncTest {
         new TransactionTemplate(new DataSourceTransactionManager(dataSource)).executeWithoutResult(status -> {
             jdbc.sql("SELECT source FROM " + table + " FOR UPDATE").query(String.class).single();
             // on another thread, as this one is part of the transaction
-            assertThat(CompletableFuture.supplyAsync(() -> sync.syncNext(NOW)).join()).isTrue();
+            assertThat(CompletableFuture.supplyAsync(() -> sync.syncNext(NOW)).join())
+                    .as("the caller pauses before it tries again").isFalse();
         });
     }
 
