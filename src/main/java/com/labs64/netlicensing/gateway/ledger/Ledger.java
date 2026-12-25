@@ -364,6 +364,14 @@ public class Ledger implements LedgerWriter {
         });
     }
 
+    /** A part of what is to be done went well. The rest is due from now on, after grants that nobody has tried yet. */
+    public void syncPaused(final Grant grant, final Instant now) {
+        jdbc.sql("""
+                UPDATE license_grant SET dirty = TRUE, attempts = 0, last_error = NULL, next_attempt_at = ?
+                WHERE id = ?
+                """).params(utc(now), grant.id()).update();
+    }
+
     /** @param error a reason code, never the message of an exception */
     public void syncFailed(final Grant grant, final String error, final Instant next) {
         jdbc.sql("""

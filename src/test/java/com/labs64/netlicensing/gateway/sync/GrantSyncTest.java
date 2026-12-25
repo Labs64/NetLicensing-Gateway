@@ -22,6 +22,8 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
+import org.springframework.dao.CannotAcquireLockException;
+import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -747,6 +749,115 @@ abstract class GrantSyncTest {
         assertThat(unitStates()).containsExactly("1 ACTIVE");
         assertThat(grantRow(GRANT)).containsEntry("dirty", true).containsEntry("attempts", 0)
                 .containsEntry("last_error", null).containsEntry("next_attempt_at", null);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = { true, false })
+    void anErrorOfTheHookIsNotAFailedSync(final boolean withGrant) {
+        sync.beforeEachCall(() -> {
+            throw new DataAccessResourceFailureException("no connection");
+        });
+        customer(null, Map.of());
+        if (withGrant) {
+            buy(GRANT, 1);
+        }
+
+        assertThatThrownBy(() -> sync.syncNext(NOW)).isInstanceOf(DataAccessResourceFailureException.class);
+
+        assertThat(nlic.calls).isZero();
+        assertThat(customerRow()).containsEntry("attempts", 0).containsEntry("last_error", null);
+        if (withGrant) {
+            assertThat(grantRow(GRANT)).containsEntry("dirty", true).containsEntry("attempts", 0)
+                    .containsEntry("last_error", null).containsEntry("next_attempt_at", null);
+        }
+    }
+
+    @Test
+    void aLockInTheWayOfTheHookIsNotAFailure() {
+        sync.beforeEachCall(() -> {
+            throw new CannotAcquireLockException("locked");
+        });
+        customer(null, Map.of());
+        buy(GRANT, 1);
+
+        assertThat(sync.syncNext(NOW)).as("the caller pauses before it tries again").isFalse();
+
+        assertThat(grantRow(GRANT)).containsEntry("dirty", true).containsEntry("attempts", 0);
+    }
+
+    // large grants
+
+    @Test
+    void aLargeGrantLetsOthersGoFirstAfter25Licenses() {
+        customer(null, Map.of());
+        buy("o1-a", 60);
+        buy("o2-a", 1);
+
+        assertThat(sync.syncNext(NOW)).isTrue();
+        assertThat(nlic.activeLicenses()).hasSize(25).doesNotContain("o2-a-1");
+        assertThat(grantRow("o1-a")).containsEntry("dirty", true).containsEntry("last_error", null);
+
+        assertThat(sync.syncNext(NOW)).isTrue();
+        assertThat(nlic.activeLicenses()).hasSize(26).contains("o2-a-1");
+
+        assertThat(sync.syncNext(NOW)).isTrue();
+        assertThat(nlic.activeLicenses()).hasSize(51);
+        syncAll(NOW);
+        assertThat(nlic.activeLicenses()).hasSize(61);
+        assertThat(grantRow("o1-a")).containsEntry("dirty", false).containsEntry("next_attempt_at", null);
+    }
+
+    @Test
+    void aGrantOf25LicensesIsDoneAtOnce() {
+        customer(null, Map.of());
+        buy(GRANT, 25);
+
+        assertThat(sync.syncNext(NOW)).isTrue();
+
+        assertThat(nlic.activeLicenses()).hasSize(25);
+        assertThat(grantRow(GRANT)).containsEntry("dirty", false);
+    }
+
+    @Test
+    void aRefundOfALargeGrantCountsBeforeTheRestIsCreated() {
+        customer(null, Map.of());
+        buy(GRANT, 60);
+        sync.syncNext(NOW);
+
+        refund("r1", null);
+        assertThat(sync.syncNext(NOW)).isTrue();
+
+        assertThat(nlic.licenses).hasSize(25);
+        assertThat(nlic.activeLicenses()).isEmpty();
+        assertThat(grantRow(GRANT)).containsEntry("dirty", false);
+    }
+
+    @Test
+    void aLargeRefundLetsOthersGoFirstToo() {
+        customer(null, Map.of());
+        buy(GRANT, 30);
+        syncAll(NOW);
+        refund("r1", null);
+
+        assertThat(sync.syncNext(NOW)).isTrue();
+        assertThat(nlic.activeLicenses()).hasSize(5);
+        syncAll(NOW);
+        assertThat(nlic.activeLicenses()).isEmpty();
+    }
+
+    @Test
+    void failuresBeforeProgressDoNotCountAsOnesInARow() {
+        nlic.offline = true;
+        customer(null, Map.of());
+        buy(GRANT, 30);
+        syncAll(NOW);
+        assertThat(grantRow(GRANT)).containsEntry("attempts", 1);
+
+        nlic.offline = false;
+        assertThat(sync.syncNext(nextAttempt())).isTrue();
+
+        assertThat(grantRow(GRANT)).containsEntry("dirty", true).containsEntry("attempts", 0)
+                .containsEntry("last_error", null);
     }
 
     // buyer data

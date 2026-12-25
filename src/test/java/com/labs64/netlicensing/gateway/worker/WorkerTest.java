@@ -13,6 +13,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -269,6 +270,29 @@ abstract class WorkerTest {
         });
         await().atMost(LONG).until(this::nothingIsLeft);
         assertThat(jdbc.sql("SELECT state FROM license_unit").query(String.class).list()).containsExactly("INACTIVE");
+    }
+
+    @Test
+    void licensesDoNotWaitForTheLastEvent() {
+        final List<Integer> eventsLeft = new CopyOnWriteArrayList<>();
+        final InMemoryLicensing watched = new InMemoryLicensing() {
+            @Override
+            public CreateResult createLicense(final Account account, final String licenseeNumber,
+                    final String templateNumber, final String number, final Map<String, String> properties) {
+                eventsLeft.add(jdbc.sql("SELECT COUNT(*) FROM event WHERE state = 'NEW'").query(Integer.class)
+                        .single());
+                return super.createLicense(account, licenseeNumber, templateNumber, number, properties);
+            }
+        };
+        final Container container = new Container("a", watched);
+        for (int order = 1; order <= 4; order++) {
+            container.shop.buy("o" + order, "a", 1);
+        }
+
+        container.started();
+        await().atMost(LONG).until(this::nothingIsLeft);
+
+        assertThat(eventsLeft).containsExactly(3, 2, 1, 0);
     }
 
     @Test

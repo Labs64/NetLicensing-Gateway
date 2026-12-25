@@ -122,7 +122,8 @@ public class Worker implements SmartLifecycle {
     }
 
     /**
-     * Does the next thing there is to do. Events come first, so that a refund counts before more licenses are created.
+     * Applies the next event and syncs the next grant. Events come first, so that a refund counts before more licenses
+     * are created; but only one at a time, so that a steady stream of them does not keep licenses from being created.
      *
      * @return false if there is nothing to do for now
      */
@@ -131,13 +132,11 @@ public class Worker implements SmartLifecycle {
             inbox.retryFailed();
             retried = true;
         }
-        if (inbox.applyNext()) {
-            applied = true;
-            return true;
-        }
+        final boolean event = inbox.applyNext();
+        applied |= event;
         final Instant now = Instant.now();
         housekeeping.run(now);
-        if (sync.syncNext(now)) {
+        if (sync.syncNext(now) || event) {
             return true;
         }
         // a refund often arrives right before its order

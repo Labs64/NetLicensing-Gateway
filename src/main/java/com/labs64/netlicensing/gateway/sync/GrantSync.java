@@ -7,7 +7,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.concurrent.CancellationException;
 import java.util.function.Consumer;
 
 import org.slf4j.Logger;
@@ -37,6 +36,20 @@ public class GrantSync {
 
     private static final Logger LOG = LoggerFactory.getLogger(GrantSync.class);
     private static final int FAILURES_NEEDING_ATTENTION = 5;
+    /** How many licenses to create or deactivate before others get their turn. */
+    private static final int LICENSES_AT_ONCE = 25;
+
+    /** Takes an exception of the hook past everything that would count it as a failed sync. */
+    private static final class HookFailedException extends RuntimeException {
+
+        private static final long serialVersionUID = 1L;
+        private final RuntimeException reason;
+
+        HookFailedException(final RuntimeException reason) {
+            super(reason);
+            this.reason = reason;
+        }
+    }
 
     private final Ledger ledger;
     private final Licensing licensing;
@@ -53,21 +66,28 @@ public class GrantSync {
     }
 
     /**
-     * @param hook runs right before each call to NetLicensing. With a {@link CancellationException} it ends the sync:
-     *             the exception reaches the caller, no failure is recorded, and the rest stays due
+     * @param hook runs right before each call to NetLicensing. With an exception it ends the sync: no failure is
+     *             recorded, the rest stays due, and the exception reaches the caller unless a database lock was in the
+     *             way
      */
     public void beforeEachCall(final Runnable hook) {
         this.beforeCall = hook;
     }
 
     private Licensing netLicensing() {
-        beforeCall.run();
+        try {
+            beforeCall.run();
+        } catch (final PessimisticLockingFailureException e) {
+            throw e;
+        } catch (final RuntimeException e) {
+            throw new HookFailedException(e);
+        }
         return licensing;
     }
 
     /**
      * Syncs the next grant that is due or, if there is none, the next customer. A failure is recorded and the same is
-     * due again later.
+     * due again later. A large grant is synced in parts, so that others need not wait for all of it.
      *
      * @return false if nothing is due, or if a database lock was in the way: then the same is still due, and the caller
      *         should pause before the next try
@@ -87,7 +107,10 @@ public class GrantSync {
     private boolean syncGrant(final Grant grant, final Instant now) {
         final String key = "sync:" + grant.source() + ":" + grant.number();
         return attempt(grant.source(), grant.number(), () -> {
-            bringInLine(grant);
+            if (!bringInLine(grant)) {
+                ledger.syncPaused(grant, now);
+                return;
+            }
             // first, as nobody would do it once the grant is no longer due
             ledger.resolve(key);
             ledger.synced(grant);
@@ -125,6 +148,8 @@ public class GrantSync {
             // another transaction was in the way; nothing is recorded, so it is still due
             LOG.warn("source={} number={} sync interrupted by a database lock", source, mask(number));
             return false;
+        } catch (final HookFailedException e) {
+            throw e.reason;
         }
     }
 
@@ -132,7 +157,7 @@ public class GrantSync {
         try {
             work.run();
             return null;
-        } catch (final PessimisticLockingFailureException | CancellationException e) {
+        } catch (final PessimisticLockingFailureException | HookFailedException e) {
             throw e;
         } catch (final SyncFailedException e) {
             return e.getMessage();
@@ -153,10 +178,13 @@ public class GrantSync {
     /**
      * What is to be taken away comes first, so that a problem with the licensee cannot keep a refunded license active.
      * One action at a time, as events may change what is owed during a call.
+     *
+     * @return false if there is more to do than at once
      */
-    private void bringInLine(final Grant grant) {
+    private boolean bringInLine(final Grant grant) {
         final Account account = account(grant.source());
         Map<String, String> properties = null;
+        int licenses = 0;
         while (true) {
             final List<SyncPlan.Action> plan = plan(grant);
             if (plan.isEmpty()) {
@@ -164,6 +192,9 @@ public class GrantSync {
                     continue;
                 }
                 break;
+            }
+            if (licenses++ == LICENSES_AT_ONCE) {
+                return false;
             }
             switch (plan.getFirst()) {
                 case SyncPlan.Action.Create create -> {
@@ -179,6 +210,7 @@ public class GrantSync {
         }
         customer(grant).filter(customer -> !customer.synced())
                 .ifPresent(customer -> licensees.sync(account, customer));
+        return true;
     }
 
     private Optional<Customer> customer(final Grant grant) {
