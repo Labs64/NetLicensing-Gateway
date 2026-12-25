@@ -23,14 +23,14 @@ import com.labs64.netlicensing.gateway.config.GatewayProperties;
 class DocsConsistencyTest {
 
     private static final List<String> DOCS = List.of("README.md", "CONTRIBUTING.md", "AGENTS.md",
-            "docs/mapping-format.md", ".claude/skills/gateway-add-source/SKILL.md",
+            "docs/mapping-format.md", "docs/target-format.md", ".claude/skills/gateway-add-source/SKILL.md",
             ".claude/skills/gateway-setup/SKILL.md", ".claude/skills/gateway-troubleshoot/SKILL.md");
 
     private static final Pattern REPO_PATH = Pattern.compile(
             "(?<![\\w/.-])((?:src|local|samples|schema|docs|\\.claude|\\.github)/[\\w./-]*[\\w-])");
 
     private static final Pattern VARIABLE = Pattern.compile(
-            "\\b((?:NETLICENSING|FASTSPRING|EXAMPLE|SHOP|BILLING|GATEWAY)_[A-Z_]*[A-Z])\\b");
+            "\\b((?:NETLICENSING|FASTSPRING|EXAMPLE|SHOP|BILLING|WEBHOOK|GATEWAY)_[A-Z_]*[A-Z])\\b");
 
     private static String read(final String file) throws IOException {
         return Files.readString(Path.of(file));
@@ -58,8 +58,9 @@ class DocsConsistencyTest {
         for (final String doc : DOCS) {
             final Matcher matcher = VARIABLE.matcher(read(doc));
             while (matcher.find()) {
-                // GATEWAY_SOURCES_<NAME>_* is Spring's binding for sources added by the reader
-                if (!matcher.group(1).startsWith("GATEWAY_SOURCES") && !known.contains(matcher.group(1))) {
+                // GATEWAY_SOURCES_<NAME>_* and GATEWAY_TARGETS_<NAME>_* are Spring's binding for what the reader adds
+                if (!matcher.group(1).startsWith("GATEWAY_SOURCES")
+                        && !matcher.group(1).startsWith("GATEWAY_TARGETS") && !known.contains(matcher.group(1))) {
                     unknown.add(doc + ": " + matcher.group(1));
                 }
             }
@@ -76,18 +77,21 @@ class DocsConsistencyTest {
     }
 
     @Test
-    void aNewSourceCanBeConfiguredByEnvironmentVariables() {
+    void aNewSourceAndTargetCanBeConfiguredByEnvironmentVariables() {
         final StandardEnvironment environment = new StandardEnvironment();
         environment.getPropertySources().replace(StandardEnvironment.SYSTEM_ENVIRONMENT_PROPERTY_SOURCE_NAME,
                 new SystemEnvironmentPropertySource(StandardEnvironment.SYSTEM_ENVIRONMENT_PROPERTY_SOURCE_NAME,
                         Map.of("GATEWAY_SOURCES_MYSHOP_SECRET", "s", "GATEWAY_SOURCES_MYSHOP_PRODUCTNUMBER", "P9",
-                                "GATEWAY_SOURCES_MYSHOP_PRODUCTS", "a=E1")));
+                                "GATEWAY_SOURCES_MYSHOP_PRODUCTS", "a=E1", "GATEWAY_TARGETS_MYCRM_URL", "https://crm.test",
+                                "GATEWAY_TARGETS_MYCRM_SECRET", "t")));
 
         final GatewayProperties properties = new Binder(ConfigurationPropertySources.get(environment))
                 .bind("gateway", GatewayProperties.class).get();
 
         assertThat(properties.sources().get("myshop").productNumber()).isEqualTo("P9");
         assertThat(properties.sources().get("myshop").products()).isEqualTo("a=E1");
+        assertThat(properties.targets().get("mycrm"))
+                .isEqualTo(new GatewayProperties.Target("https://crm.test", "t"));
     }
 
     @Test

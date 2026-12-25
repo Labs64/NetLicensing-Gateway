@@ -1,0 +1,7 @@
+# Every change in full, signed: for automation tools such as n8n, which need no file then. The format is described in
+# docs/target-format.md.
+target: webhook
+on:
+  license.created: {}
+  license.deactivated: {}
+  attention.needed: {}

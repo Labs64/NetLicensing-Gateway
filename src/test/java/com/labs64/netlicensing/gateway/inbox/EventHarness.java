@@ -44,11 +44,11 @@ public final class EventHarness {
         ledger = new Ledger(database);
         transaction = new TransactionTemplate(new DataSourceTransactionManager(database));
         inbox = new Inbox(database, new EventSources(
-                new SourceRegistry(new GatewayProperties(null, null, Map.of())), List.of(source),
+                new SourceRegistry(new GatewayProperties(null, null, Map.of(), null)), List.of(source),
                 new RequestVerifier(), new EventParser(), new MappingRunner()), ledger);
         sync = new GrantSync(ledger, nlic, new Accounts(new GatewayProperties(
                 new GatewayProperties.Netlicensing("u", "k"), null, Map.of(source.name(),
-                        new GatewayProperties.Source("secret", "P1", "", List.of(), false, null, null)))));
+                        new GatewayProperties.Source("secret", "P1", "", List.of(), false, null, null)), null)));
     }
 
     /** One event as the Gateway applies it: all of it or nothing, then the sync until nothing is due. */

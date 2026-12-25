@@ -1,0 +1,77 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "NetLicensing Gateway target",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "target": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]*$"
+    },
+    "auth": {
+      "oneOf": [
+        {
+          "const": "standard-webhooks"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "const": "header"
+            },
+            "header": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "type",
+            "header"
+          ]
+        }
+      ]
+    },
+    "on": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "license.created": {
+          "$ref": "#/$defs/rule"
+        },
+        "license.deactivated": {
+          "$ref": "#/$defs/rule"
+        },
+        "attention.needed": {
+          "$ref": "#/$defs/rule"
+        }
+      }
+    }
+  },
+  "required": [
+    "target",
+    "on"
+  ],
+  "$defs": {
+    "expression": {
+      "type": ["string", "number", "boolean"],
+      "minLength": 1,
+      "description": "A CEL expression"
+    },
+    "rule": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "when": {
+          "$ref": "#/$defs/expression"
+        },
+        "send": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/expression"
+          }
+        }
+      }
+    }
+  }
+}

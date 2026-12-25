@@ -1,6 +1,5 @@
 package com.labs64.netlicensing.gateway.mapping;
 
-import java.io.StringReader;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -11,48 +10,31 @@ import java.util.regex.Pattern;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.yaml.snakeyaml.LoaderOptions;
-import org.yaml.snakeyaml.Yaml;
-import org.yaml.snakeyaml.constructor.SafeConstructor;
-import org.yaml.snakeyaml.error.YAMLException;
-import org.yaml.snakeyaml.nodes.MappingNode;
 import org.yaml.snakeyaml.nodes.Node;
-import org.yaml.snakeyaml.nodes.ScalarNode;
 import org.yaml.snakeyaml.nodes.SequenceNode;
 
 /** Reads a mapping file and rejects anything it does not fully understand. */
 public final class MappingLoader {
 
     private static final Logger LOG = LoggerFactory.getLogger(MappingLoader.class);
-    private static final Pattern NAME = Pattern.compile("[a-z][a-z0-9-]*");
     private static final Pattern VARIABLE = Pattern.compile("[A-Za-z_][A-Za-z0-9_]*");
     private static final Set<String> OPERATIONS = Set.of("forEach", "claim", "licensee.ensure",
             "licensee.setProperty", "licensee.link", "license.create", "license.deactivate");
 
     public Mapping load(final String yaml, final String fileName) {
-        final Node root;
-        try {
-            root = new Yaml(new SafeConstructor(new LoaderOptions())).compose(new StringReader(yaml));
-        } catch (final YAMLException e) {
-            throw new MappingException(fileName + ": invalid YAML: " + e.getMessage());
-        }
-        return new Parser(fileName).mapping(root);
+        final Parser parser = new Parser(fileName);
+        return parser.mapping(parser.root(yaml));
     }
 
-    private static final class Parser {
-
-        private final String file;
+    private static final class Parser extends YamlFileParser {
 
         Parser(final String file) {
-            this.file = file;
+            super(file);
         }
 
         Mapping mapping(final Node root) {
             final Map<String, Node> top = object(root, "mapping", "source", "verify", "input", "events", "ack", "on");
-            final String source = text(required(top, root, "source"));
-            if (!NAME.matcher(source).matches()) {
-                throw error(top.get("source"), "source must match " + NAME.pattern());
-            }
+            final String source = name(top, root, "source");
             final Verify verify = verify(required(top, root, "verify"));
             final InputFormat input = top.containsKey("input")
                     ? choice(top.get("input"), Map.of("json", InputFormat.JSON, "form", InputFormat.FORM))
@@ -74,7 +56,7 @@ public final class MappingLoader {
                     VerifyType.HMAC_SHA256, "token", VerifyType.TOKEN, "standard-webhooks",
                     VerifyType.STANDARD_WEBHOOKS));
             if (type == VerifyType.STANDARD_WEBHOOKS) {
-                allow(node, fields, "verify", "type");
+                allow(fields, "verify", "type");
                 return new Verify(type, null, null);
             }
             final Encoding encoding = type == VerifyType.HMAC_SHA256
@@ -126,7 +108,7 @@ public final class MappingLoader {
             if ("forEach".equals(operation)) {
                 return forEach(node, fields, when, scope);
             }
-            allow(node, fields, operation, operation, "when");
+            allow(fields, operation, operation, "when");
             final Node arguments = fields.get(operation);
             return switch (operation) {
                 case "claim" -> {
@@ -166,7 +148,7 @@ public final class MappingLoader {
 
         private Step forEach(final Node node, final Map<String, Node> fields, final Expression when,
                 final Set<String> scope) {
-            allow(node, fields, "forEach", "forEach", "as", "do", "requireMatch", "when");
+            allow(fields, "forEach", "forEach", "as", "do", "requireMatch", "when");
             final String as = variable(required(fields, node, "as"));
             final Set<String> inner = new HashSet<>(scope);
             inner.add(as);
@@ -207,79 +189,12 @@ public final class MappingLoader {
             return properties;
         }
 
-        private Expression optional(final Map<String, Node> fields, final String name, final Set<String> scope) {
-            return fields.containsKey(name) ? expression(fields.get(name), scope) : null;
-        }
-
-        private Expression expression(final Node node, final Set<String> scope) {
-            return ExpressionCompiler.compile(text(node), scope, at(node));
-        }
-
         private String variable(final Node node) {
             final String name = text(node);
             if (!VARIABLE.matcher(name).matches() || "event".equals(name) || "config".equals(name)) {
                 throw error(node, "not a usable variable name: " + name);
             }
             return name;
-        }
-
-        private <T> T choice(final Node node, final Map<String, T> choices) {
-            final T value = choices.get(text(node));
-            if (value == null) {
-                throw error(node, "'" + text(node) + "' is not one of " + choices.keySet());
-            }
-            return value;
-        }
-
-        private String text(final Node node) {
-            if (node instanceof ScalarNode scalar) {
-                return scalar.getValue();
-            }
-            throw error(node, "expected a value");
-        }
-
-        private Map<String, Node> entries(final Node node, final String what) {
-            if (!(node instanceof MappingNode mapping)) {
-                throw error(node, what + " must be a map");
-            }
-            final Map<String, Node> entries = new LinkedHashMap<>();
-            mapping.getValue().forEach(tuple -> {
-                if (entries.put(text(tuple.getKeyNode()), tuple.getValueNode()) != null) {
-                    throw error(tuple.getKeyNode(), "duplicate key " + text(tuple.getKeyNode()));
-                }
-            });
-            return entries;
-        }
-
-        private Map<String, Node> object(final Node node, final String what, final String... allowed) {
-            final Map<String, Node> entries = entries(node, what);
-            allow(node, entries, what, allowed);
-            return entries;
-        }
-
-        private void allow(final Node node, final Map<String, Node> entries, final String what,
-                final String... allowed) {
-            final Set<String> unknown = new HashSet<>(entries.keySet());
-            List.of(allowed).forEach(unknown::remove);
-            if (!unknown.isEmpty()) {
-                throw error(node, "unknown key in " + what + ": " + unknown);
-            }
-        }
-
-        private Node required(final Map<String, Node> fields, final Node parent, final String name) {
-            final Node node = fields.get(name);
-            if (node == null) {
-                throw error(parent, "missing " + name);
-            }
-            return node;
-        }
-
-        private String at(final Node node) {
-            return node == null ? file : file + ":" + (node.getStartMark().getLine() + 1);
-        }
-
-        private MappingException error(final Node node, final String message) {
-            return new MappingException(at(node) + ": " + message);
         }
     }
 }

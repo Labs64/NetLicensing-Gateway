@@ -29,6 +29,16 @@ public record Change(String id, String type, int version, Instant at, String sou
         reference = withoutAddress(reference);
     }
 
+    /** The opposite of {@link #toMap}. */
+    @SuppressWarnings("unchecked")
+    public static Change of(final Map<String, Object> fields) {
+        return new Change((String) fields.get("id"), (String) fields.get("type"), (Integer) fields.get("version"),
+                Instant.parse((String) fields.get("at")), (String) fields.get("source"),
+                (String) fields.get("customer"), (Map<String, String>) fields.get("customerIds"),
+                (String) fields.get("license"), (String) fields.get("product"), (String) fields.get("template"),
+                (String) fields.get("reason"), (String) fields.get("reference"));
+    }
+
     /** The fields that apply, as other systems see them. */
     public Map<String, Object> toMap() {
         final Map<String, Object> fields = new LinkedHashMap<>();

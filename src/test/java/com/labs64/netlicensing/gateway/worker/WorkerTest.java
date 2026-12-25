@@ -33,12 +33,17 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.jdbc.datasource.DelegatingDataSource;
 
 import com.labs64.netlicensing.gateway.inbox.ExampleInbox;
+import com.labs64.netlicensing.gateway.ledger.Change;
 import com.labs64.netlicensing.gateway.ledger.Ledger;
 import com.labs64.netlicensing.gateway.ledger.Problem;
 import com.labs64.netlicensing.gateway.licensing.Account;
 import com.labs64.netlicensing.gateway.licensing.CreateResult;
 import com.labs64.netlicensing.gateway.licensing.InMemoryLicensing;
 import com.labs64.netlicensing.gateway.licensing.LicensingException;
+import com.labs64.netlicensing.gateway.out.ChangeTarget;
+import com.labs64.netlicensing.gateway.out.DeliveryException;
+import com.labs64.netlicensing.gateway.out.FakeTarget;
+import com.labs64.netlicensing.gateway.out.Outbox;
 import com.labs64.netlicensing.gateway.sync.GrantSync;
 
 @ExtendWith(OutputCaptureExtension.class)
@@ -46,6 +51,8 @@ abstract class WorkerTest {
 
     private static final Duration LONG = Duration.ofSeconds(40);
     private static final Duration CALL = Duration.ofSeconds(30);
+    /** How long a stop waits for a running delivery. */
+    private static final Duration DELIVERY = Duration.ofSeconds(1);
 
     /** One container: receives events and works on them if it holds the lease. */
     private final class Container {
@@ -53,16 +60,18 @@ abstract class WorkerTest {
         final ExampleInbox shop;
         final Worker worker;
 
-        Container(final DataSource storage, final String owner, final Lease lease, final InMemoryLicensing licensing) {
+        Container(final DataSource storage, final String owner, final Lease lease, final InMemoryLicensing licensing,
+                final ChangeTarget... targets) {
             shop = new ExampleInbox(storage, "a=E1");
             final Ledger ledger = new Ledger(storage);
+            final Outbox outbox = FakeTarget.outbox(storage, targets);
             worker = new Worker(owner, shop.inbox, new GrantSync(ledger, licensing, ExampleInbox.accounts()), ledger,
-                    lease, new Housekeeping(shop.inbox, ledger, 30));
+                    outbox, lease, new Housekeeping(shop.inbox, ledger, outbox, 30), DELIVERY);
             containers.add(this);
         }
 
-        Container(final String owner, final InMemoryLicensing licensing) {
-            this(database, owner, new Lease(database, CALL), licensing);
+        Container(final String owner, final InMemoryLicensing licensing, final ChangeTarget... targets) {
+            this(database, owner, new Lease(database, CALL), licensing, targets);
         }
 
         Container started() {
@@ -400,6 +409,155 @@ abstract class WorkerTest {
         containers.getFirst().worker.stop();
         new Container("a", nlic).started();
         await().atMost(LONG).until(() -> output.getAll().contains("need attention"));
+    }
+
+    /** Waits in a delivery until it is allowed to end. */
+    private static final class SlowTarget extends FakeTarget {
+
+        final CountDownLatch called = new CountDownLatch(1);
+        final CountDownLatch answered = new CountDownLatch(1);
+
+        SlowTarget() {
+            super("slow");
+        }
+
+        @Override
+        public void deliver(final Change change) throws DeliveryException {
+            called.countDown();
+            try {
+                answered.await(60, TimeUnit.SECONDS);
+            } catch (final InterruptedException e) {
+                throw new IllegalStateException(e);
+            }
+            super.deliver(change);
+        }
+    }
+
+    @Test
+    void changesAreDeliveredAtOnceAndASlowTargetDelaysNobody() throws Exception {
+        final SlowTarget slow = new SlowTarget();
+        final FakeTarget crm = new FakeTarget("crm");
+        final Container container = new Container("a", nlic, slow, crm).started();
+        container.shop.buy("o1", "a", 1);
+        assertThat(slow.called.await(30, TimeUnit.SECONDS)).isTrue();
+
+        for (int order = 2; order <= 4; order++) {
+            final String license = "license.created o" + order + "-a-1";
+            container.shop.buy("o" + order, "a", 1);
+            // less than the pause between two looks
+            await().atMost(Duration.ofSeconds(3)).until(() -> crm.heard().contains(license));
+        }
+        container.shop.refund("o1", "a");
+        await().atMost(LONG).until(() -> crm.heard().contains("license.deactivated o1-a-1"));
+        assertThat(crm.heard()).hasSize(5);
+        assertThat(slow.changes).isEmpty();
+
+        slow.answered.countDown();
+        await().atMost(LONG).until(() -> slow.changes.size() == 5);
+        assertThat(slow.heard()).containsSubsequence("license.created o1-a-1", "license.deactivated o1-a-1");
+    }
+
+    @Test
+    void aStopWaitsForTheRunningDeliveryAndStartsNoOther() throws Exception {
+        final SlowTarget slow = new SlowTarget();
+        final Container container = new Container("a", nlic, slow).started();
+        container.shop.buy("o1", "a", 2);
+        assertThat(slow.called.await(30, TimeUnit.SECONDS)).isTrue();
+        await().atMost(LONG).until(this::nothingIsLeft);
+
+        final CompletableFuture<Void> stop = CompletableFuture.runAsync(container.worker::stop);
+        assertThatThrownBy(() -> stop.get(300, TimeUnit.MILLISECONDS)).isInstanceOf(TimeoutException.class);
+        assertThat(count("lease")).as("no other container may deliver now").isEqualTo(1);
+        slow.answered.countDown();
+        stop.get(30, TimeUnit.SECONDS);
+
+        assertThat(slow.heard()).containsExactly("license.created o1-a-1");
+        assertThat(jdbc.sql("SELECT state FROM delivery ORDER BY change_seq").query(String.class).list())
+                .containsExactly("DONE", "WAITING");
+        assertThat(count("lease")).isZero();
+    }
+
+    @Test
+    void aStopDoesNotWaitLongerThanADeliveryMayTake() throws Exception {
+        final SlowTarget slow = new SlowTarget();
+        final Container container = new Container("a", nlic, slow).started();
+        container.shop.buy("o1", "a", 1);
+        assertThat(slow.called.await(30, TimeUnit.SECONDS)).isTrue();
+
+        CompletableFuture.runAsync(container.worker::stop).get(DELIVERY.toMillis() + 5000, TimeUnit.MILLISECONDS);
+
+        assertThat(container.worker.isRunning()).isFalse();
+        assertThat(count("lease")).isZero();
+        slow.answered.countDown();
+    }
+
+    @Test
+    void withoutTheLeaseNothingIsDelivered() {
+        final FakeTarget crm = new FakeTarget("crm") {
+            @Override
+            public void deliver(final Change change) throws DeliveryException {
+                super.deliver(change);
+                jdbc.sql("UPDATE lease SET owner = 'other'").update();
+            }
+        };
+        // both are there at the first look
+        final Ledger ledger = new Ledger(database);
+        ledger.report(new Problem("k1", "event", "s", "evt-1", "r"), true);
+        ledger.report(new Problem("k2", "event", "s", "evt-2", "r"), true);
+        final Container container = new Container("a", nlic, crm).started();
+        await().atMost(LONG).until(() -> crm.changes.size() == 1);
+        assertThat(count("delivery")).isEqualTo(2);
+
+        await().during(Duration.ofSeconds(1)).atMost(Duration.ofSeconds(3)).until(() -> crm.changes.size() == 1);
+
+        jdbc.sql("DELETE FROM lease").update();
+        container.worker.wake();
+        await().atMost(LONG).until(() -> crm.changes.size() == 2);
+    }
+
+    /** What the ledger recorded before a stop is delivered after the next start, without another event. */
+    @Test
+    void changesOfTheLastRunAreDelivered() {
+        new Ledger(database).report(new Problem("k", "event", "s", "evt-1", "r"), true);
+        final FakeTarget crm = new FakeTarget("crm");
+
+        new Container("a", nlic, crm).started();
+
+        await().atMost(LONG).until(() -> crm.changes.size() == 1);
+    }
+
+    /** The target has the change, but nobody could write that down: so it gets it again. */
+    @Test
+    void deliveriesSurviveAnOutageOfTheDatabase(final CapturedOutput output) {
+        final boolean[] down = { false };
+        final FakeTarget crm = new FakeTarget("crm") {
+            @Override
+            public void deliver(final Change change) throws DeliveryException {
+                super.deliver(change);
+                down[0] = changes.size() == 1;
+            }
+        };
+        final DataSource storage = new DelegatingDataSource(database) {
+            @Override
+            public Connection getConnection() throws SQLException {
+                if (down[0]) {
+                    throw new SQLException("private");
+                }
+                return super.getConnection();
+            }
+        };
+        final Container container = new Container(storage, "a", new Lease(storage, CALL), nlic, crm).started();
+        container.shop.buy("o1", "a", 1);
+        await().atMost(LONG).until(() -> output.getAll().contains("Target crm was interrupted"));
+
+        down[0] = false;
+        container.shop.buy("o2", "a", 1);
+
+        await().atMost(LONG).until(() -> crm.changes.size() == 3);
+        assertThat(crm.heard()).containsExactly("license.created o1-a-1", "license.created o1-a-1",
+                "license.created o2-a-1");
+        assertThat(crm.changes.get(0)).isEqualTo(crm.changes.get(1));
+        assertThat(output.getAll()).doesNotContain("private");
     }
 
     private boolean nothingIsLeft() {

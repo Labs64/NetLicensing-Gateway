@@ -16,7 +16,7 @@ class AccountsTest {
 
     private static Accounts accounts(final GatewayProperties.Source source) {
         return new Accounts(new GatewayProperties(new GatewayProperties.Netlicensing("http://global", "key"), null,
-                Map.of("demo", source)));
+                Map.of("demo", source), null));
     }
 
     private static GatewayProperties.Source source(final String secret, final String productNumber,
@@ -45,7 +45,7 @@ class AccountsTest {
                 .isInstanceOf(IllegalStateException.class);
         assertThatThrownBy(() -> accounts(source("s", "P1", null, null)).of("gone"))
                 .isInstanceOf(IllegalStateException.class);
-        assertThatThrownBy(() -> new Accounts(new GatewayProperties(null, null, null)).of("demo"))
+        assertThatThrownBy(() -> new Accounts(new GatewayProperties(null, null, null, null)).of("demo"))
                 .isInstanceOf(IllegalStateException.class);
     }
 
@@ -53,7 +53,7 @@ class AccountsTest {
     void aSourceWithoutAnyKeyIsNotConfigured() {
         final Accounts accounts = new Accounts(new GatewayProperties(
                 new GatewayProperties.Netlicensing("http://global", ""), null,
-                Map.of("demo", source("", "P1", null, null))));
+                Map.of("demo", source("", "P1", null, null)), null));
 
         assertThatThrownBy(() -> accounts.of("demo")).isInstanceOf(IllegalStateException.class);
     }
@@ -116,6 +116,6 @@ class AccountsTest {
 
     private static Accounts accounts(final Map<String, GatewayProperties.Source> sources) {
         return new Accounts(new GatewayProperties(new GatewayProperties.Netlicensing("http://global", "key"), null,
-                sources));
+                sources, null));
     }
 }

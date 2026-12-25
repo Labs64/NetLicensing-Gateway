@@ -5,7 +5,15 @@ public class ExpressionException extends RuntimeException {
 
     private static final long serialVersionUID = 1L;
 
+    private final String location;
+
     public ExpressionException(final String location) {
         super("expression failed at " + location);
+        this.location = location;
+    }
+
+    /** File and line. */
+    public String location() {
+        return location;
     }
 }

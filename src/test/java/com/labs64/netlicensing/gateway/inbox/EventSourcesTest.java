@@ -50,7 +50,7 @@ class EventSourcesTest {
     private static EventSources sources(final Map<String, GatewayProperties.Source> settings,
             final EventSource... beans) {
         final SourceRegistry registry = new SourceRegistry(new GatewayProperties(
-                new GatewayProperties.Netlicensing("http://nlic", "key"), null, settings));
+                new GatewayProperties.Netlicensing("http://nlic", "key"), null, settings, null));
         return new EventSources(registry, List.of(beans), new RequestVerifier(), new EventParser(),
                 new MappingRunner());
     }

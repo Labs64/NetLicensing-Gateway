@@ -6,6 +6,7 @@ import java.util.UUID;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -16,11 +17,14 @@ import org.springframework.stereotype.Component;
 
 import com.labs64.netlicensing.gateway.inbox.Inbox;
 import com.labs64.netlicensing.gateway.ledger.Ledger;
+import com.labs64.netlicensing.gateway.out.ChangeTarget;
+import com.labs64.netlicensing.gateway.out.Outbox;
 import com.labs64.netlicensing.gateway.sync.GrantSync;
 
 /**
  * Does everything that follows from a saved event, one step after the other on one thread, while this container holds
- * the lease. Every step can be cut off and is then done again. Spring stops the worker before it closes the database.
+ * the lease. Only the deliveries to other systems run apart from it, under the same lease. Every step can be cut off
+ * and is then done again. Spring stops the worker before it closes the database.
  */
 @Component
 public class Worker implements SmartLifecycle {
@@ -32,8 +36,11 @@ public class Worker implements SmartLifecycle {
     private final Inbox inbox;
     private final GrantSync sync;
     private final Ledger ledger;
+    private final Outbox outbox;
     private final Lease lease;
     private final Housekeeping housekeeping;
+    private final Deliveries deliveries;
+    private final Duration deliveryTimeout;
     private final Semaphore work = new Semaphore(0);
     private volatile boolean stopping;
     private volatile Thread thread;
@@ -42,23 +49,29 @@ public class Worker implements SmartLifecycle {
     private boolean waitingChanged = true;
 
     @Autowired
-    public Worker(final Inbox inbox, final GrantSync sync, final Ledger ledger, final Lease lease,
-            final Housekeeping housekeeping, @Value("${gateway.database.url}") final String databaseUrl) {
+    public Worker(final Inbox inbox, final GrantSync sync, final Ledger ledger, final Outbox outbox,
+            final Lease lease, final Housekeeping housekeeping,
+            @Value("${gateway.database.url}") final String databaseUrl) {
         // only one process can open the built-in database: after a crash it need not wait for its own lease to run out
-        this(databaseUrl.isBlank() ? "built-in" : UUID.randomUUID().toString(), inbox, sync, ledger, lease,
-                housekeeping);
+        this(databaseUrl.isBlank() ? "built-in" : UUID.randomUUID().toString(), inbox, sync, ledger, outbox,
+                lease, housekeeping, ChangeTarget.TIMEOUT);
     }
 
-    Worker(final String owner, final Inbox inbox, final GrantSync sync, final Ledger ledger, final Lease lease,
-            final Housekeeping housekeeping) {
+    /** @param deliveryTimeout how long a stop waits for running deliveries */
+    Worker(final String owner, final Inbox inbox, final GrantSync sync, final Ledger ledger, final Outbox outbox,
+            final Lease lease, final Housekeeping housekeeping, final Duration deliveryTimeout) {
         this.owner = owner;
         this.inbox = inbox;
         this.sync = sync;
         this.ledger = ledger;
+        this.outbox = outbox;
         this.lease = lease;
         this.housekeeping = housekeeping;
+        this.deliveryTimeout = deliveryTimeout;
+        this.deliveries = new Deliveries(outbox, () -> lease.renew(owner, Instant.now()), () -> stopping);
         inbox.onSaved(this::wake);
         sync.beforeEachCall(this::requireLease);
+        outbox.onDispatched(deliveries::wake);
     }
 
     /** Ends a pause, because there is something to do. */
@@ -72,7 +85,10 @@ public class Worker implements SmartLifecycle {
         thread = Thread.ofPlatform().name("worker").daemon().start(this::run);
     }
 
-    /** Returns when the running step is done, which is never interrupted, and the lease is given up. */
+    /**
+     * Returns when the running step is done, which is never interrupted, and the lease is given up. Running deliveries
+     * get no longer than one may take.
+     */
     @Override
     public void stop() {
         stopping = true;
@@ -93,30 +109,31 @@ public class Worker implements SmartLifecycle {
 
     private void run() {
         while (!stopping) {
-            if (!survive(() -> lease.acquire(owner, Instant.now()) && step())) {
-                pause();
+            if (!survive("The worker", () -> lease.acquire(owner, Instant.now()) && step())) {
+                pause(work);
             }
         }
-        survive(() -> {
+        deliveries.join(deliveryTimeout);
+        survive("The worker", () -> {
             lease.release(owner);
             return true;
         });
     }
 
-    private interface Step {
-        boolean run();
-    }
-
-    /** Whatever happens, this thread goes on: without it nothing would be done, and nobody would notice. */
-    private static boolean survive(final Step step) {
+    /**
+     * Whatever happens, the calling thread goes on: without it nothing would be done, and nobody would notice.
+     *
+     * @return false also if the step did not end well
+     */
+    static boolean survive(final String who, final BooleanSupplier step) {
         try {
-            return step.run();
+            return step.getAsBoolean();
         } catch (final CancellationException e) {
             // the container stops, or another one has the lease
             return false;
         } catch (final Throwable e) {
             // the message may hold anything
-            LOG.error("The worker was interrupted and will go on: {}", e.getClass().getSimpleName());
+            LOG.error("{} was interrupted and will go on: {}", who, e.getClass().getSimpleName());
             return false;
         }
     }
@@ -124,11 +141,12 @@ public class Worker implements SmartLifecycle {
     /**
      * Applies the next event, syncs the next grant and looks up the next licenses to take over. Events come first, so
      * that a refund counts before more licenses are created; but only one at a time, so that a steady stream of them
-     * does not hold up the rest.
+     * does not hold up the rest. What this has changed is then passed on to the deliveries.
      *
      * @return false if there is nothing to do for now
      */
     private boolean step() {
+        deliveries.start();
         if (!retried) {
             inbox.retryFailed();
             retried = true;
@@ -140,6 +158,11 @@ public class Worker implements SmartLifecycle {
         final boolean synced = sync.syncNext(now);
         final boolean lookedUp = sync.adoptNext(now);
         waitingChanged |= lookedUp;
+        // must not hold up licenses if it fails
+        survive("Dispatching changes", () -> {
+            outbox.dispatch();
+            return true;
+        });
         if (applied || synced || lookedUp) {
             return true;
         }
@@ -157,13 +180,14 @@ public class Worker implements SmartLifecycle {
         }
     }
 
-    private void pause() {
+    /** Until the next look for something to do, or until there is a permit. */
+    static void pause(final Semaphore work) {
         try {
             work.tryAcquire(PAUSE.toMillis(), TimeUnit.MILLISECONDS);
             // once is enough, however many events were saved
             work.drainPermits();
         } catch (final InterruptedException e) {
-            // nobody interrupts this thread; if it happens all the same, the pause is over
+            // nobody interrupts these threads; if it happens all the same, the pause is over
         }
     }
 }

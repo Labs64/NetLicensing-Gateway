@@ -150,7 +150,7 @@ public final class CheckCommand {
 
     private static Accounts accounts(final String source) {
         return new Accounts(new GatewayProperties(new GatewayProperties.Netlicensing("unused", "unused"), null,
-                Map.of(source, new GatewayProperties.Source("unused", null, null, null, null, null, null))));
+                Map.of(source, new GatewayProperties.Source("unused", null, null, null, null, null, null)), null));
     }
 
     /** Without a product map, every product counts as mapped. */

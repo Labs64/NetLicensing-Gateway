@@ -1,8 +1,9 @@
 # Mapping files
 
 A mapping describes one source. Built-in files are in `src/main/resources/sources/`; your own go into the directory
-named by `GATEWAY_MAPPINGS_DIR` and replace a built-in file with the same `source`. `schema/mapping.schema.json` gives
-editors validation; add this first line to a file:
+named by `GATEWAY_MAPPINGS_DIR` and replace a built-in file with the same `source`. The same directory can hold
+[target files](target-format.md), which describe what goes out. `schema/mapping.schema.json` gives editors validation;
+add this first line to a file:
 
 ```yaml
 # yaml-language-server: $schema=https://raw.githubusercontent.com/Labs64/NetLicensing-Gateway/master/schema/mapping.schema.json
@@ -74,7 +75,7 @@ The same order can claim the period again, so a repeated event is harmless. If t
 false and the period stays free. `claim` replaces `licensee.read`, which was removed in 3.1.
 
 The first order to claim a period wins: if a mid-period charge arrives before the renewal of that period, the charge is
-licensed and the renewal is not.
+licensed and the renewal is not. A claim that is lost logs a warning with the event id.
 
 ## Rules
 

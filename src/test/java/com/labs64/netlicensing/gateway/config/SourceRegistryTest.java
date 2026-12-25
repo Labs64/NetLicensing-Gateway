@@ -3,12 +3,18 @@ package com.labs64.netlicensing.gateway.config;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import com.labs64.netlicensing.gateway.licensing.Account;
+import com.labs64.netlicensing.gateway.mapping.MappingException;
 
 class SourceRegistryTest {
 
@@ -17,7 +23,7 @@ class SourceRegistryTest {
     private static GatewayProperties properties(final String dir, final String apiKey,
             final GatewayProperties.Source demo) {
         return new GatewayProperties(new GatewayProperties.Netlicensing("http://nlic", apiKey), dir,
-                Map.of("demo", demo));
+                Map.of("demo", demo), null);
     }
 
     private static GatewayProperties.Source source(final String secret, final String productNumber) {
@@ -74,7 +80,7 @@ class SourceRegistryTest {
     void aWhsecSecretThatIsNotBase64StopsStartupWithoutShowingIt() {
         final String signed = "classpath*:sources/shop.yaml";
         final GatewayProperties bad = new GatewayProperties(new GatewayProperties.Netlicensing("http://nlic", "key"),
-                null, Map.of("shop", source("whsec_not base64!", "P1")));
+                null, Map.of("shop", source("whsec_not base64!", "P1")), null);
 
         assertThatThrownBy(() -> new SourceRegistry(bad, signed)).hasMessageContaining("source 'shop'")
                 .hasMessageContaining("base64").satisfies(e -> assertThat(e.toString()).doesNotContain("whsec_not"));
@@ -84,7 +90,7 @@ class SourceRegistryTest {
     void shippedShopAndBillingAreOffWhileTheirSecretIsBlank() {
         final SourceRegistry registry = new SourceRegistry(new GatewayProperties(
                 new GatewayProperties.Netlicensing("http://nlic", "key"), null,
-                Map.of("shop", source("", ""), "billing", source("whsec_c2VjcmV0", "P1"))),
+                Map.of("shop", source("", ""), "billing", source("whsec_c2VjcmV0", "P1")), null),
                 "classpath*:sources/*.yaml");
 
         assertThat(registry.find("shop")).isEmpty();
@@ -98,5 +104,25 @@ class SourceRegistryTest {
                 .find("demo").orElseThrow();
 
         assertThat(demo.mapping().verify().header()).isEqualTo("X-External");
+    }
+
+    @Test
+    void targetFilesInTheSameDirectoryAreLeftAlone(@TempDir final Path directory) throws Exception {
+        Files.writeString(directory.resolve("demo.yaml"),
+                Files.readString(Path.of("src/test/resources/mappings/external/demo.yaml")));
+        Files.writeString(directory.resolve("mycrm.yaml"), "target: mycrm\non: {}\n");
+        final GatewayProperties properties = properties(directory.toString(), "key", source("s", "P1"));
+
+        assertThat(new SourceRegistry(properties, BUILTIN).find("demo").orElseThrow().mapping().verify().header())
+                .isEqualTo("X-External");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = { "source: a\ntarget: b\n", "on: {}\n", "", "- a\n" })
+    void aFileThatIsNotOneOfBothStopsStartup(final String yaml, @TempDir final Path directory) throws Exception {
+        Files.writeString(directory.resolve("odd.yaml"), yaml);
+
+        assertThatThrownBy(() -> new SourceRegistry(properties(directory.toString(), "key", source("s", "P1")),
+                BUILTIN)).isInstanceOf(MappingException.class).hasMessageStartingWith("odd.yaml");
     }
 }

@@ -1,12 +1,5 @@
 package com.labs64.netlicensing.gateway.config;
 
-import java.io.IOException;
-import java.io.InputStream;
-import java.io.UncheckedIOException;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.DirectoryStream;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -16,11 +9,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 
-import org.apache.commons.logging.Log;
-import org.apache.commons.logging.LogFactory;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.core.io.Resource;
-import org.springframework.core.io.support.PathMatchingResourcePatternResolver;
 import org.springframework.stereotype.Component;
 
 import com.labs64.netlicensing.gateway.licensing.Account;
@@ -34,8 +23,6 @@ import com.labs64.netlicensing.gateway.support.StandardWebhooks;
 @Component
 public class SourceRegistry {
 
-    private static final Log LOG = LogFactory.getLog(SourceRegistry.class);
-
     private final Map<String, SourceRuntime> sources = new LinkedHashMap<>();
     private final Set<String> withoutMapping = new LinkedHashSet<>();
 
@@ -45,8 +32,8 @@ public class SourceRegistry {
     }
 
     SourceRegistry(final GatewayProperties properties, final String builtinPattern) {
-        final Map<String, Mapping> mappings = builtin(builtinPattern);
-        mappings.putAll(external(properties.mappingsDir()));
+        final Map<String, Mapping> mappings = MappingFiles.sources(new MappingLoader()::load, Mapping::source)
+                .load(builtinPattern, properties.mappingsDir());
         if (properties.sources() != null) {
             properties.sources().forEach((name, source) -> {
                 if (!hasText(source.secret())) {
@@ -124,43 +111,5 @@ public class SourceRegistry {
 
     static boolean hasText(final String value) {
         return value != null && !value.isBlank();
-    }
-
-    private static Map<String, Mapping> builtin(final String pattern) {
-        final Map<String, Mapping> mappings = new LinkedHashMap<>();
-        try {
-            for (final Resource resource : new PathMatchingResourcePatternResolver().getResources(pattern)) {
-                try (InputStream stream = resource.getInputStream()) {
-                    add(mappings, new String(stream.readAllBytes(), StandardCharsets.UTF_8), resource.getFilename());
-                }
-            }
-        } catch (final java.io.FileNotFoundException e) {
-            LOG.debug("No built-in mappings at " + pattern);
-        } catch (final IOException e) {
-            throw new UncheckedIOException(e);
-        }
-        return mappings;
-    }
-
-    private static Map<String, Mapping> external(final String directory) {
-        final Map<String, Mapping> mappings = new LinkedHashMap<>();
-        if (!hasText(directory)) {
-            return mappings;
-        }
-        try (DirectoryStream<Path> files = Files.newDirectoryStream(Path.of(directory), "*.{yaml,yml}")) {
-            for (final Path file : files) {
-                add(mappings, Files.readString(file), file.getFileName().toString());
-            }
-        } catch (final IOException e) {
-            throw new MappingException("cannot read mappings directory " + directory);
-        }
-        return mappings;
-    }
-
-    private static void add(final Map<String, Mapping> mappings, final String yaml, final String file) {
-        final Mapping mapping = new MappingLoader().load(yaml, file);
-        if (mappings.put(mapping.source(), mapping) != null) {
-            throw new MappingException(file + ": source '" + mapping.source() + "' is defined twice");
-        }
     }
 }

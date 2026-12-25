@@ -19,6 +19,7 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import com.labs64.netlicensing.gateway.inbox.ExampleInbox;
 import com.labs64.netlicensing.gateway.ledger.Ledger;
 import com.labs64.netlicensing.gateway.ledger.Problem;
+import com.labs64.netlicensing.gateway.out.FakeTarget;
 
 @ExtendWith(OutputCaptureExtension.class)
 abstract class HousekeepingTest {
@@ -41,7 +42,8 @@ abstract class HousekeepingTest {
     }
 
     private Housekeeping housekeeping(final int retentionDays) {
-        return new Housekeeping(new ExampleInbox(database, "").inbox, new Ledger(database), retentionDays);
+        return new Housekeeping(new ExampleInbox(database, "").inbox, new Ledger(database),
+                FakeTarget.outbox(database, new FakeTarget("t0"), new FakeTarget("t1")), retentionDays);
     }
 
     @Test
@@ -85,6 +87,20 @@ abstract class HousekeepingTest {
                 .containsExactly(3, 4, 5, 6);
         assertThat(jdbc.sql("SELECT change_seq FROM delivery ORDER BY change_seq, target").query(Integer.class)
                 .list()).containsExactly(3, 4, 4, 5);
+    }
+
+    @Test
+    void aDeliveryToATargetThatIsGoneBlocksNothingForEver() {
+        change(1, NOW.minus(Duration.ofDays(6)), true);
+        change(2, EXPIRED, true);
+        jdbc.sql("INSERT INTO delivery (change_seq, target, state) VALUES (1, 'gone', 'WAITING')").update();
+        jdbc.sql("INSERT INTO delivery (change_seq, target, state) VALUES (2, 'gone', 'WAITING')").update();
+
+        housekeeping.run(NOW);
+
+        assertThat(jdbc.sql("SELECT state FROM delivery ORDER BY change_seq").query(String.class).list())
+                .containsExactly("WAITING", "FAILED");
+        assertThat(new Ledger(database).problems()).extracting(Problem::kind).containsExactly("delivery");
     }
 
     @Test

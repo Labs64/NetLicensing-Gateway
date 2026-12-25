@@ -11,6 +11,7 @@ import org.springframework.stereotype.Component;
 
 import com.labs64.netlicensing.gateway.inbox.Inbox;
 import com.labs64.netlicensing.gateway.ledger.Ledger;
+import com.labs64.netlicensing.gateway.out.Outbox;
 
 /** Once per hour: deletes what need not be kept any longer, and says how many problems are open. */
 @Component
@@ -21,14 +22,16 @@ public class Housekeeping {
 
     private final Inbox inbox;
     private final Ledger ledger;
+    private final Outbox outbox;
     private final Duration retention;
     private Instant next = Instant.MIN;
 
     /** @param retentionDays how long to keep the content of applied events, and delivered changes */
-    public Housekeeping(final Inbox inbox, final Ledger ledger,
+    public Housekeeping(final Inbox inbox, final Ledger ledger, final Outbox outbox,
             @Value("${gateway.event-retention}") final int retentionDays) {
         this.inbox = inbox;
         this.ledger = ledger;
+        this.outbox = outbox;
         this.retention = Duration.ofDays(retentionDays);
     }
 
@@ -42,7 +45,8 @@ public class Housekeeping {
         sumUpProblems();
         final Instant expired = now.minus(retention);
         inbox.deleteContent(expired);
-        ledger.deleteDeliveredChanges(expired);
+        outbox.giveUpAbandoned(now);
+        outbox.deleteDelivered(expired);
     }
 
     /** Numbers only, as the reference of a problem may say something about a buyer. */

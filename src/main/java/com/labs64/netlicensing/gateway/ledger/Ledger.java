@@ -553,20 +553,6 @@ public class Ledger implements LedgerWriter {
         return counts;
     }
 
-    // what has been passed on
-
-    /** Deletes the changes recorded by then that have nothing left to deliver. */
-    public void deleteDeliveredChanges(final Instant before) {
-        final String delivered = """
-                (SELECT c.seq FROM change_log c WHERE c.dispatched AND c.created_at <= ? AND NOT EXISTS
-                    (SELECT 1 FROM delivery d WHERE d.change_seq = c.seq AND d.state IN ('WAITING', 'FAILED')))
-                """;
-        transaction.executeWithoutResult(status -> {
-            jdbc.sql("DELETE FROM delivery WHERE change_seq IN " + delivered).param(utc(before)).update();
-            jdbc.sql("DELETE FROM change_log WHERE seq IN " + delivered).param(utc(before)).update();
-        });
-    }
-
     // parts of the above, always inside its transaction
 
     /** Creates the customer if needed, so that there is a row to lock. */

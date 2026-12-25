@@ -42,6 +42,16 @@ public class Lease {
                         .params(NAME, owner, utc(now.plus(length))).update() == 1;
     }
 
+    /**
+     * Renews the lease but never takes a free one, which only one thread of an owner should do.
+     *
+     * @return false if the owner does not have it
+     */
+    public boolean renew(final String owner, final Instant now) {
+        return jdbc.sql("UPDATE lease SET expires_at = ? WHERE name = ? AND owner = ?")
+                .params(utc(now.plus(length)), NAME, owner).update() == 1;
+    }
+
     /** Longer than a call to NetLicensing can take. */
     Duration length() {
         return length;

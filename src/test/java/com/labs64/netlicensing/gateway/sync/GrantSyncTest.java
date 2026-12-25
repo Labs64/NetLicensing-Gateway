@@ -897,7 +897,8 @@ abstract class GrantSyncTest {
     private GrantSync syncWith(final Licensing licensing) {
         return new GrantSync(ledger, licensing,
                 new Accounts(new GatewayProperties(new GatewayProperties.Netlicensing("http://nlic", "key"), null,
-                        Map.of("s", new GatewayProperties.Source("secret", "P1", "", List.of(), false, null, null)))));
+                        Map.of("s", new GatewayProperties.Source("secret", "P1", "", List.of(), false, null, null)),
+                        null)));
     }
 
     /** As the worker does. */

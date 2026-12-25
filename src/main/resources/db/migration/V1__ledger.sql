@@ -134,6 +134,10 @@ CREATE TABLE change_log (
     dispatched BOOLEAN                  NOT NULL DEFAULT FALSE
 );
 
+-- the worker looks for new changes all the time, and a delivery for earlier ones of its license
+CREATE INDEX change_log_by_dispatched ON change_log (dispatched, seq);
+CREATE INDEX change_log_by_license ON change_log (license, seq);
+
 CREATE TABLE delivery (
     change_seq       BIGINT  NOT NULL,
     target           VARCHAR NOT NULL,
@@ -144,6 +148,9 @@ CREATE TABLE delivery (
     last_error       VARCHAR,
     PRIMARY KEY (change_seq, target)
 );
+
+-- each target looks for its next delivery all the time
+CREATE INDEX delivery_by_state ON delivery (target, state, next_attempt_at);
 
 CREATE TABLE lease (
     name       VARCHAR PRIMARY KEY,

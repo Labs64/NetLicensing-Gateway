@@ -66,3 +66,8 @@ gateway:
       product-number: ${BILLING_PRODUCT_NUMBER:}
       products: ${BILLING_PRODUCTS:}
       ignored-products: ${BILLING_IGNORED_PRODUCTS:}
+  # a target is on once it has both; its name is the one in its file
+  targets:
+    webhook:
+      url: ${WEBHOOK_URL:}
+      secret: ${WEBHOOK_SECRET:}

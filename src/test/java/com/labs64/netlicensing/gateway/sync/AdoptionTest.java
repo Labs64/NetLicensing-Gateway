@@ -617,7 +617,7 @@ abstract class AdoptionTest {
     private GrantSync syncWith(final InMemoryLicensing licensing,
             final Map<String, GatewayProperties.Source> sources) {
         return new GrantSync(ledger, licensing, new Accounts(new GatewayProperties(
-                new GatewayProperties.Netlicensing("http://nlic", "key"), null, sources)));
+                new GatewayProperties.Netlicensing("http://nlic", "key"), null, sources, null)));
     }
 
     /** As the worker does. */

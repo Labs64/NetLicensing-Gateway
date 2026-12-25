@@ -4,6 +4,7 @@ import static com.tngtech.archunit.base.DescribedPredicate.not;
 import static com.tngtech.archunit.core.domain.JavaClass.Predicates.resideInAPackage;
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.classes;
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.noClasses;
+import static java.util.Map.entry;
 import static java.util.stream.Collectors.toCollection;
 import static java.util.stream.Collectors.toSet;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -41,17 +42,18 @@ class ModulesTest {
     /** Open to all. */
     private static final String SUPPORT = "support";
 
-    private static final Map<String, Set<String>> MAY_USE = Map.of(
-            SUPPORT, Set.of(),
-            "web", Set.of("inbox"),
-            "inbox", Set.of("ledger", "mapping", "config"),
-            "ledger", Set.of(),
-            "mapping", Set.of(),
-            "config", Set.of("mapping", "licensing"),
-            "sync", Set.of("ledger", "licensing", "config"),
-            "licensing", Set.of(),
-            "worker", Set.of("inbox", "sync", "ledger"),
-            "check", Set.of("inbox", "ledger", "mapping", "config", "sync", "licensing", "worker"));
+    private static final Map<String, Set<String>> MAY_USE = Map.ofEntries(
+            entry(SUPPORT, Set.of()),
+            entry("web", Set.of("inbox")),
+            entry("inbox", Set.of("ledger", "mapping", "config")),
+            entry("ledger", Set.of()),
+            entry("mapping", Set.of()),
+            entry("config", Set.of("mapping", "licensing")),
+            entry("sync", Set.of("ledger", "licensing", "config")),
+            entry("licensing", Set.of()),
+            entry("out", Set.of("ledger", "mapping", "config")),
+            entry("worker", Set.of("inbox", "sync", "out", "ledger")),
+            entry("check", Set.of("inbox", "ledger", "mapping", "config", "sync", "licensing", "out", "worker")));
 
     private static final Pattern SYSTEM_NAMES = Pattern
             .compile("(?i)fastspring|stripe|paddle|hubspot|salesforce|keycloak|auth0");
@@ -101,10 +103,16 @@ class ModulesTest {
                 .check(core);
     }
 
+    /** Also proves that the client is recognised: the rule would hold for a name that nobody uses. */
     @Test
     void onlyLicensingUsesTheNetLicensingClient() {
-        noClasses().that().resideOutsideOfPackage(packageOf("licensing")).should().dependOnClassesThat(
-                resideInAPackage("com.labs64.netlicensing..").and(not(resideInAPackage(ROOT + ".."))))
+        final DescribedPredicate<JavaClass> client = resideInAPackage("com.labs64.netlicensing..")
+                .and(not(resideInAPackage(ROOT + "..")));
+        assertThat(core.stream().filter(user -> user.getDirectDependenciesFromSelf().stream()
+                .anyMatch(dependency -> client.test(dependency.getTargetClass())))
+                .map(JavaClass::getPackageName)).isNotEmpty().containsOnly(packageOf("licensing"));
+
+        noClasses().that().resideOutsideOfPackage(packageOf("licensing")).should().dependOnClassesThat(client)
                 .check(core);
     }
 

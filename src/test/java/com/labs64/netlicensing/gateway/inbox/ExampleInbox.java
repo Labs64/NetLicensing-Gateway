@@ -31,7 +31,7 @@ public final class ExampleInbox {
 
     private static GatewayProperties properties(final String products) {
         return new GatewayProperties(new GatewayProperties.Netlicensing("http://nlic", "key"), null, Map.of("example",
-                new GatewayProperties.Source("secret", "P1", products, List.of(), false, null, null)));
+                new GatewayProperties.Source("secret", "P1", products, List.of(), false, null, null)), null);
     }
 
     public void buy(final String order, final String product, final int quantity) {
