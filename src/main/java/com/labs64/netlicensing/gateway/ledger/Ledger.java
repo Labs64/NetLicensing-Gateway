@@ -77,6 +77,9 @@ public class Ledger implements LedgerWriter {
                     WHERE source = :source AND number = :number
                     """).param("product", productNumber).param("alias", alias)
                     .param("source", source).param("number", number).update();
+            if (!known.licenseeExists() && alias != null && !alias.equals(known.alias())) {
+                tryAgainNow(source, number);
+            }
             final Map<String, String> merged = new LinkedHashMap<>(known.properties());
             properties.forEach(merged::putIfAbsent);
             storeProperties(known, merged, known.setProperties());
@@ -178,12 +181,25 @@ public class Ledger implements LedgerWriter {
 
     // what the sync reads and records
 
-    /** Grants to bring in line with NetLicensing, oldest first. */
+    /** Grants to bring in line with NetLicensing: new ones, then those to be tried again; the oldest of each first. */
     public List<Grant> dueGrants(final Instant now, final int limit) {
         return jdbc.sql("""
                 SELECT * FROM license_grant
-                WHERE dirty AND (next_attempt_at IS NULL OR next_attempt_at <= :now) ORDER BY id LIMIT :limit
+                WHERE dirty AND (next_attempt_at IS NULL OR next_attempt_at <= :now) 
+                ORDER BY next_attempt_at NULLS FIRST, id LIMIT :limit
                 """).param("now", utc(now)).param("limit", limit).query(this::readGrant).list();
+    }
+
+    /** Customers to bring in line with NetLicensing that no grant takes care of; in the same order. */
+    public List<Customer> dueCustomers(final Instant now, final int limit) {
+        return jdbc.sql("""
+                SELECT * FROM customer c
+                WHERE NOT synced AND product_number IS NOT NULL
+                    AND (next_attempt_at IS NULL OR next_attempt_at <= :now)
+                    AND NOT EXISTS (SELECT 1 FROM license_grant g
+                        WHERE g.source = c.source AND g.customer_number = c.number AND g.dirty)
+                ORDER BY next_attempt_at NULLS FIRST, id LIMIT :limit
+                """).param("now", utc(now)).param("limit", limit).query(this::readCustomer).list();
     }
 
     public Optional<Customer> findCustomer(final String source, final String number) {
@@ -200,10 +216,18 @@ public class Ledger implements LedgerWriter {
     /** NetLicensing has the properties of this customer. Does nothing if they have changed since it was read. */
     public void customerSynced(final Customer customer) {
         jdbc.sql("""
-                UPDATE customer SET synced = TRUE
+                UPDATE customer SET synced = TRUE, attempts = 0, next_attempt_at = NULL, last_error = NULL
                 WHERE source = ? AND number = ? AND properties = ? AND set_properties = ?
                 """).params(customer.source(), customer.number(), json.writeValueAsString(customer.properties()),
                         json.writeValueAsString(customer.setProperties())).update();
+    }
+
+    /** @param error a reason code, never the message of an exception */
+    public void customerFailed(final Customer customer, final String error, final Instant next) {
+        jdbc.sql("""
+                UPDATE customer SET attempts = attempts + 1, last_error = ?, next_attempt_at = ?
+                WHERE source = ? AND number = ? AND NOT synced
+                """).params(error, utc(next), customer.source(), customer.number()).update();
     }
 
     /** How many units the customer should have now, whatever the ledger said when the grant was read. */
@@ -228,7 +252,24 @@ public class Ledger implements LedgerWriter {
         });
     }
 
-    /** Does nothing unless the unit is active. */
+    /**
+     * To be called before the license is deactivated. If the answer to that is lost, the unit still is not taken for
+     * active.
+     *
+     * @return the reason; the same as before if the unit is being deactivated already
+     */
+    public String unitDeactivating(final Grant grant, final int n) {
+        return transaction.execute(status -> {
+            jdbc.sql("""
+                    UPDATE license_unit SET state = 'DEACTIVATING', reason = ?
+                    WHERE grant_id = ? AND n = ? AND state = 'ACTIVE'
+                    """).params(reasonFor(grant), grant.id(), n).update();
+            return jdbc.sql("SELECT reason FROM license_unit WHERE grant_id = ? AND n = ?").params(grant.id(), n)
+                    .query(String.class).single();
+        });
+    }
+
+    /** Does nothing if the unit is inactive already or was never created. */
     public void unitDeactivated(final Grant grant, final int n, final String reason) {
         transaction.executeWithoutResult(status -> {
             final String stored = reason == null ? "" : reason;
@@ -252,7 +293,7 @@ public class Ledger implements LedgerWriter {
                 return;
             }
             final int inactive = jdbc.sql("""
-                    SELECT COUNT(*) FROM license_unit WHERE grant_id = ? AND state = 'INACTIVE' AND reason = ?
+                    SELECT COUNT(*) FROM license_unit WHERE grant_id = ? AND state <> 'ACTIVE' AND reason = ?
                     """).params(grant.id(), known).query(Integer.class).single();
             if (jdbc.sql("""
                     INSERT INTO revocation (source, grant_number, product, reason, units, report)
@@ -265,12 +306,12 @@ public class Ledger implements LedgerWriter {
 
     /**
      * The revocation that the next unit is deactivated for; empty if it has no reason or there is none. Units that were
-     * never created used up the earliest revocations, each deactivated unit used up a part of its own.
+     * never created used up the earliest revocations, each unit deactivated so far used up a part of its own.
      */
     public String reasonFor(final Grant grant) {
         final List<Unused> revocations = jdbc.sql("""
                 SELECT r.reason, r.units - (SELECT COUNT(*) FROM license_unit u
-                    WHERE u.grant_id = :id AND u.state = 'INACTIVE' AND u.reason = r.reason) AS unused
+                    WHERE u.grant_id = :id AND u.state <> 'ACTIVE' AND u.reason = r.reason) AS unused
                 FROM revocation r WHERE r.source = :source AND r.grant_number = :number ORDER BY r.id
                 """).param("id", grant.id()).param("source", grant.source()).param("number", grant.number())
                 .query((row, index) -> new Unused(row.getString("reason"), row.getObject("unused", Long.class)))
@@ -305,7 +346,8 @@ public class Ledger implements LedgerWriter {
             final int owed = owed(grant);
             final Map<Integer, UnitState> units = units(grant);
             final long active = units.values().stream().filter(state -> state == UnitState.ACTIVE).count();
-            final boolean done = customerSynced && (active == owed || active < owed && units.size() >= bought);
+            final boolean done = customerSynced && !units.containsValue(UnitState.DEACTIVATING)
+                    && (active == owed || active < owed && units.size() >= bought);
             jdbc.sql("""
                     UPDATE license_grant SET dirty = ?, attempts = 0, next_attempt_at = NULL, last_error = NULL
                     WHERE id = ?
@@ -377,13 +419,22 @@ public class Ledger implements LedgerWriter {
             return;
         }
         jdbc.sql("""
-                UPDATE customer SET properties = ?, set_properties = ?, synced = FALSE WHERE source = ? AND number = ?
+                UPDATE customer SET properties = ?, set_properties = ?, synced = FALSE, next_attempt_at = NULL
+                WHERE source = ? AND number = ?
                 """).params(json.writeValueAsString(properties), json.writeValueAsString(setProperties),
                         known.source(), known.number()).update();
         jdbc.sql("""
                 UPDATE license_grant SET dirty = TRUE, next_attempt_at = NULL
                 WHERE source = ? AND customer_number = ?
                 """).params(known.source(), known.number()).update();
+    }
+
+    /** Another alias may be what a failed sync of the customer, or of one of its grants, was waiting for. */
+    private void tryAgainNow(final String source, final String number) {
+        jdbc.sql("UPDATE customer SET next_attempt_at = NULL WHERE source = ? AND number = ?")
+                .params(source, number).update();
+        jdbc.sql("UPDATE license_grant SET next_attempt_at = NULL WHERE source = ? AND customer_number = ? AND dirty")
+                .params(source, number).update();
     }
 
     private boolean insertLink(final String source, final String number, final String system,
@@ -438,7 +489,8 @@ public class Ledger implements LedgerWriter {
 
     private boolean deactivateUnit(final Grant grant, final int n, final String reason) {
         return jdbc.sql("""
-                UPDATE license_unit SET state = 'INACTIVE', reason = ? WHERE grant_id = ? AND n = ? AND state = 'ACTIVE'
+                UPDATE license_unit SET state = 'INACTIVE', reason = ?
+                WHERE grant_id = ? AND n = ? AND state <> 'INACTIVE'
                 """).params(reason, grant.id(), n).update() == 1;
     }
 
@@ -470,7 +522,7 @@ public class Ledger implements LedgerWriter {
     private Customer readCustomer(final ResultSet row, final int index) throws SQLException {
         return new Customer(row.getString("source"), row.getString("number"), row.getString("product_number"),
                 row.getString("alias"), texts(row.getString("properties")), texts(row.getString("set_properties")),
-                row.getBoolean("licensee_exists"), row.getBoolean("synced"));
+                row.getBoolean("licensee_exists"), row.getBoolean("synced"), row.getInt("attempts"));
     }
 
     private Map<String, String> texts(final String properties) {

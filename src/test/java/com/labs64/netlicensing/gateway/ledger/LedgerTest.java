@@ -328,7 +328,7 @@ abstract class LedgerTest {
         ledger.setProperty("s", "c1", "b", "2");
 
         assertThat(known()).isEqualTo(new Customer("s", "c1", "P1", "jane@x.test", Map.of("a", "1"),
-                Map.of("b", "2"), false, false));
+                Map.of("b", "2"), false, false, 0));
         assertThat(ledger.findCustomer("other", "c1")).isEmpty();
     }
 
@@ -602,6 +602,46 @@ abstract class LedgerTest {
         assertThat(ledger.reasonFor(grant())).isEqualTo("r2");
     }
 
+    @Test
+    void aUnitBeingDeactivatedKeepsItsReasonAndCountsAsUsed() {
+        buy(3);
+        final Grant grant = grant();
+        for (int n = 1; n <= 3; n++) {
+            ledger.unitCreated(grant, n);
+        }
+        refund("r1", 1);
+        assertThat(ledger.unitDeactivating(grant, 3)).isEqualTo("r1");
+        assertThat(ledger.units(grant)).containsEntry(3, UnitState.DEACTIVATING);
+        assertThat(changes()).hasSize(3);
+
+        refund("r2", 1);
+        assertThat(ledger.reasonFor(grant)).isEqualTo("r2");
+        assertThat(ledger.unitDeactivating(grant, 3)).isEqualTo("r1");
+
+        ledger.unitDeactivated(grant, 3, "r1");
+        ledger.unitDeactivated(grant, 3, "r1");
+        assertThat(ledger.units(grant)).containsEntry(3, UnitState.INACTIVE);
+        assertThat(changes()).hasSize(4);
+        assertThat(changes().getLast()).containsEntry("reason", "r1");
+    }
+
+    @Test
+    void aGrantWithAUnitBeingDeactivatedStaysDue() {
+        buy(2);
+        final Grant grant = grant();
+        ledger.unitCreated(grant, 1);
+        ledger.unitCreated(grant, 2);
+        refund("r1", 1);
+        ledger.unitDeactivating(grant, 2);
+
+        ledger.synced(grant);
+        assertThat(due()).hasSize(1);
+
+        ledger.unitDeactivated(grant, 2, "r1");
+        ledger.synced(grant);
+        assertThat(due()).isEmpty();
+    }
+
     // when a grant is due
 
     @Test
@@ -712,6 +752,57 @@ abstract class LedgerTest {
         }
 
         assertThat(ledger.dueGrants(Instant.now(), 2)).extracting(Grant::number).containsExactly("z", "a");
+    }
+
+    @Test
+    void aNewGrantComesBeforeOneThatIsTriedAgain() {
+        for (final String number : List.of("late", "early", "new")) {
+            ledger.grant(new GrantRequest("s", number, "c1", "a", "E1", Map.of(), 1, true));
+        }
+        final Instant now = Instant.now();
+        final List<Grant> grants = ledger.dueGrants(now, 3);
+        ledger.syncFailed(grants.get(0), "Timeout", now.minusSeconds(60));
+        ledger.syncFailed(grants.get(1), "Timeout", now.minusSeconds(120));
+
+        assertThat(ledger.dueGrants(now, 3)).extracting(Grant::number).containsExactly("new", "early", "late");
+    }
+
+    // when a customer is due
+
+    @Test
+    void onlyAnUnsyncedCustomerWithAProductAndNoDirtyGrantIsDue() {
+        ledger.customer("s", "P1", "c1", null, Map.of());
+        ledger.setProperty("s", "c2", "a", "1");
+        assertThat(dueCustomers()).containsExactly("c1");
+
+        buy(1);
+        assertThat(dueCustomers()).isEmpty();
+        settle();
+        assertThat(dueCustomers()).containsExactly("c1");
+
+        ledger.customerSynced(known());
+        assertThat(dueCustomers()).isEmpty();
+    }
+
+    @Test
+    void aFailedCustomerIsDueAgainAtItsTimeAndAfterNewOnes() {
+        final Instant now = Instant.now();
+        ledger.customer("s", "P1", "c1", null, Map.of());
+        ledger.customer("s", "P1", "c2", null, Map.of());
+        ledger.customerFailed(known(), "Timeout", now);
+        assertThat(ledger.dueCustomers(now.minusSeconds(1), 10)).extracting(Customer::number).containsExactly("c2");
+        assertThat(ledger.dueCustomers(now, 10)).extracting(Customer::number).containsExactly("c2", "c1");
+        assertThat(known().attempts()).isEqualTo(1);
+        assertThat(customer("last_error")).isEqualTo("Timeout");
+
+        ledger.customerFailed(known(), "Timeout", now.plusSeconds(3600));
+        ledger.setProperty("s", "c1", "a", "1");
+        assertThat(dueCustomers()).as("something new to send").contains("c1");
+
+        ledger.customerSynced(known());
+        ledger.customerFailed(known(), "Timeout", now);
+        assertThat(known().attempts()).isZero();
+        assertThat(customer("last_error")).isNull();
     }
 
     // problems
@@ -835,6 +926,10 @@ abstract class LedgerTest {
     private Object customer(final String column) {
         return jdbc.sql("SELECT " + column + " FROM customer WHERE source = 's' AND number = 'c1'").query()
                 .singleRow().get(column);
+    }
+
+    private List<String> dueCustomers() {
+        return ledger.dueCustomers(Instant.now(), 10).stream().map(Customer::number).toList();
     }
 
     private Customer known() {

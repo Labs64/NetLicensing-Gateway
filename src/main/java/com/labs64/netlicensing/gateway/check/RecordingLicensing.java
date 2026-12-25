@@ -52,7 +52,7 @@ class RecordingLicensing implements Licensing {
     @Override
     public Optional<LicenseState> findLicense(final Account account, final String number) {
         if (existing.contains(number)) {
-            licenses.putIfAbsent(number, new LicenseState(true, null));
+            licenses.putIfAbsent(number, new LicenseState(true, null, null));
         }
         return Optional.ofNullable(licenses.get(number));
     }
@@ -67,7 +67,7 @@ class RecordingLicensing implements Licensing {
             final String templateNumber, final String number, final Map<String, String> properties) {
         out.println("  create license " + number + " template=" + templateNumber + " licensee=" + licenseeNumber
                 + (properties.isEmpty() ? "" : " " + properties));
-        return licenses.putIfAbsent(number, new LicenseState(true, null)) == null
+        return licenses.putIfAbsent(number, new LicenseState(true, null, licenseeNumber)) == null
                 ? CreateResult.CREATED
                 : CreateResult.EXISTS;
     }
@@ -75,6 +75,6 @@ class RecordingLicensing implements Licensing {
     @Override
     public void deactivateLicense(final Account account, final String number, final String reason) {
         out.println("  deactivate license " + number);
-        licenses.put(number, new LicenseState(false, reason));
+        licenses.put(number, new LicenseState(false, reason, null));
     }
 }

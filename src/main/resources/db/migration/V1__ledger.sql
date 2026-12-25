@@ -23,6 +23,9 @@ CREATE TABLE customer (
     set_properties  TEXT    NOT NULL DEFAULT '{}', -- replace what the licensee has
     licensee_exists BOOLEAN NOT NULL DEFAULT FALSE,
     synced          BOOLEAN NOT NULL DEFAULT FALSE, -- whether the licensee has the properties
+    attempts        INTEGER NOT NULL DEFAULT 0,
+    next_attempt_at TIMESTAMP WITH TIME ZONE,
+    last_error      VARCHAR,
     UNIQUE (source, number)
 );
 
@@ -77,7 +80,7 @@ CREATE TABLE revocation (
 CREATE TABLE license_unit (
     grant_id BIGINT  NOT NULL,
     n        INTEGER NOT NULL,
-    state    VARCHAR NOT NULL, -- ACTIVE, INACTIVE
+    state    VARCHAR NOT NULL, -- ACTIVE, DEACTIVATING, INACTIVE
     reason   VARCHAR,
     PRIMARY KEY (grant_id, n)
 );

@@ -1,6 +1,7 @@
 package com.labs64.netlicensing.gateway.sync;
 
 import static com.labs64.netlicensing.gateway.ledger.UnitState.ACTIVE;
+import static com.labs64.netlicensing.gateway.ledger.UnitState.DEACTIVATING;
 import static com.labs64.netlicensing.gateway.ledger.UnitState.INACTIVE;
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -24,6 +25,14 @@ class SyncPlanTest {
         assertThat(SyncPlan.of(3, 2, Map.of(1, ACTIVE, 2, ACTIVE, 3, ACTIVE))).containsExactly(new Deactivate(3));
         assertThat(SyncPlan.of(3, 0, Map.of(1, ACTIVE, 2, ACTIVE, 3, INACTIVE)))
                 .containsExactly(new Deactivate(2), new Deactivate(1));
+    }
+
+    @Test
+    void finishesDeactivationsFirstWhateverIsOwed() {
+        assertThat(SyncPlan.of(4, 3, Map.of(1, ACTIVE, 2, ACTIVE, 3, DEACTIVATING)))
+                .containsExactly(new Deactivate(3), new Create(4));
+        assertThat(SyncPlan.of(3, 1, Map.of(1, ACTIVE, 2, ACTIVE, 3, DEACTIVATING)))
+                .containsExactly(new Deactivate(3), new Deactivate(2));
     }
 
     @Test

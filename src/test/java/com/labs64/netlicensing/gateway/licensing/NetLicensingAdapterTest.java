@@ -44,7 +44,7 @@ class NetLicensingAdapterTest {
         NLIC.stubFor(get(urlPathEqualTo("/core/v2/rest/license/N1")).willReturn(NlicStubs.item("License", LICENSE)));
 
         assertThat(adapter.findLicensee(account(), "L1").orElseThrow().properties()).containsEntry("fsSeq_s1", "2");
-        assertThat(adapter.findLicense(account(), "N1")).contains(new LicenseState(false, "r1"));
+        assertThat(adapter.findLicense(account(), "N1")).contains(new LicenseState(false, "r1", "L1"));
     }
 
     @Test

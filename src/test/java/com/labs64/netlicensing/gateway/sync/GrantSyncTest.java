@@ -15,6 +15,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
@@ -131,7 +132,7 @@ abstract class GrantSyncTest {
     }
 
     @Test
-    void aPropertyChangedWhileTheLicenseeIsCreatedIsSentNext() {
+    void aPropertyChangedWhileOthersAreSentIsSentNext() {
         final InMemoryLicensing busy = new InMemoryLicensing() {
             @Override
             public CreateResult createLicensee(final Account account, final String productNumber,
@@ -139,18 +140,25 @@ abstract class GrantSyncTest {
                 ledger.setProperty("s", "c1", "tier", "gold");
                 return super.createLicensee(account, productNumber, number, properties);
             }
+
+            @Override
+            public void setLicenseeProperty(final Account account, final String number, final String name,
+                    final String value) {
+                ledger.setProperty("s", "c1", "tier", "platinum");
+                super.setLicenseeProperty(account, number, name, value);
+            }
         };
         sync = syncWith(busy);
         customer(null, Map.of("tier", "silver"));
         buy(GRANT, 1);
 
         assertThat(sync.syncNext(NOW)).isTrue();
-        assertThat(busy.licensees.get("c1")).isEqualTo(Map.of("tier", "silver"));
+        assertThat(busy.licensees.get("c1")).isEqualTo(Map.of("tier", "gold"));
         assertThat(busy.activeLicenses()).containsExactly("o1-a-1");
         assertThat(ledger.dueGrants(NOW, 1)).hasSize(1);
 
         assertThat(sync.syncNext(NOW)).isTrue();
-        assertThat(busy.licensees.get("c1")).isEqualTo(Map.of("tier", "gold"));
+        assertThat(busy.licensees.get("c1")).isEqualTo(Map.of("tier", "platinum"));
         assertThat(sync.syncNext(NOW)).isFalse();
     }
 
@@ -203,7 +211,245 @@ abstract class GrantSyncTest {
         assertThat(nlic.activeLicenses()).containsExactly("o2-a-1");
     }
 
+    // customers without a due grant
+
+    @Test
+    void aCustomerWithoutAGrantBecomesALicensee() {
+        customer("jane@x.test", Map.of("tier", "gold"));
+
+        syncAll(NOW);
+
+        assertThat(nlic.licensees).isEqualTo(Map.of("c1", Map.of("tier", "gold", "aliases", ALIASES)));
+        assertThat(nlic.licenses).isEmpty();
+        assertThat(customerRow()).containsEntry("alias", null).containsEntry("synced", true);
+        assertThat(sync.syncNext(NOW)).isFalse();
+    }
+
+    @Test
+    void aCustomerWithoutAGrantMayHaveALicensee() {
+        nlic.licensees.put("c1", new HashMap<>(Map.of("tier", "silver")));
+        customer("jane@x.test", Map.of("tier", "gold", "origin", "shop"));
+
+        syncAll(NOW);
+
+        assertThat(nlic.licensees).isEqualTo(Map.of("c1", Map.of("tier", "silver", "origin", "shop")));
+        assertThat(customerRow()).containsEntry("alias", null).containsEntry("synced", true);
+    }
+
+    @Test
+    void aCustomerNamedAfterItsGrantWasSyncedIsSyncedToo() {
+        nlic.licensees.put("c1", new HashMap<>());
+        buy(GRANT, 1);
+        syncAll(NOW);
+
+        customer("jane@x.test", Map.of());
+        syncAll(NOW);
+        assertThat(customerRow()).containsEntry("alias", null).containsEntry("synced", true);
+
+        customer("jane@x.test", Map.of());
+        assertThat(customerRow()).containsEntry("alias", null);
+        assertThat(sync.syncNext(NOW)).isFalse();
+    }
+
+    @Test
+    void aFailedCustomerIsTriedAgainAndNeedsAttentionAfterFive() {
+        nlic.offline = true;
+        customer("jane@x.test", Map.of());
+        syncAll(NOW);
+        assertThat(customerRow()).containsEntry("attempts", 1).containsEntry("last_error", "Timeout");
+        assertThat(nextCustomerAttempt()).isEqualTo(NOW.plusSeconds(60));
+        assertThat(sync.syncNext(NOW.plusSeconds(59))).isFalse();
+
+        for (int attempt = 2; attempt <= 4; attempt++) {
+            syncAll(nextCustomerAttempt());
+        }
+        assertThat(ledger.problems()).isEmpty();
+        syncAll(nextCustomerAttempt());
+        assertThat(ledger.problems()).singleElement().satisfies(problem -> {
+            assertThat(problem.kind()).isEqualTo("sync");
+            assertThat(problem.reference()).isEqualTo("c1");
+            assertThat(problem.reason()).isEqualTo("Timeout");
+        });
+
+        nlic.offline = false;
+        syncAll(nextCustomerAttempt());
+        assertThat(ledger.problems()).isEmpty();
+        assertThat(nlic.licensees).containsOnlyKeys("c1");
+        assertThat(customerRow()).containsEntry("attempts", 0).containsEntry("last_error", null)
+                .containsEntry("next_attempt_at", null).containsEntry("alias", null);
+    }
+
+    @Test
+    void aGrantThatSyncsItsCustomerResolvesTheProblemOfTheCustomer() {
+        nlic.offline = true;
+        customer(null, Map.of());
+        for (int attempt = 1; attempt <= 5; attempt++) {
+            syncAll(NOW.plusSeconds(3600L * attempt));
+        }
+        assertThat(ledger.problems()).hasSize(1);
+
+        nlic.offline = false;
+        buy(GRANT, 1);
+        syncAll(NOW);
+
+        assertThat(ledger.problems()).isEmpty();
+        assertThat(customerRow()).containsEntry("attempts", 0);
+    }
+
+    @Test
+    void aCustomerWithADueGrantIsLeftToTheGrant() {
+        nlic.offline = true;
+        customer(null, Map.of());
+        buy(GRANT, 1);
+
+        syncAll(NOW);
+
+        assertThat(grantRow(GRANT)).containsEntry("attempts", 1);
+        assertThat(customerRow()).containsEntry("attempts", 0).containsEntry("last_error", null);
+    }
+
+    @Test
+    void grantsComeBeforeCustomers() {
+        ledger.customer("s", "P1", "c0", null, Map.of());
+        customer(null, Map.of());
+        buy(GRANT, 1);
+
+        assertThat(sync.syncNext(NOW)).isTrue();
+        assertThat(nlic.licensees).containsOnlyKeys("c1");
+
+        syncAll(NOW);
+        assertThat(nlic.licensees).containsOnlyKeys("c0", "c1");
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = { false, true })
+    void anotherAliasIsTriedAtOnce(final boolean withGrant) {
+        nlic.licensees.put("c0", new HashMap<>(Map.of("aliases", ALIASES)));
+        customer("jane@x.test", Map.of());
+        if (withGrant) {
+            buy(GRANT, 1);
+        }
+        syncAll(NOW);
+        customer("jane@x.test", Map.of());
+        assertThat(sync.syncNext(NOW)).as("the same alias").isFalse();
+
+        customer("joe@x.test", Map.of());
+        syncAll(NOW);
+
+        assertThat(nlic.licensees.get("c1")).isEqualTo(Map.of("aliases", "[\"joe@x.test\"]"));
+    }
+
+    @Test
+    void aLockOnACustomerIsNotAFailure() {
+        customer(null, Map.of());
+
+        syncWhileLocked("customer");
+
+        assertThat(customerRow()).containsEntry("synced", false).containsEntry("attempts", 0);
+        syncAll(NOW);
+        assertThat(customerRow()).containsEntry("synced", true);
+    }
+
     // licenses
+
+    @Test
+    void aRefundDoesNotWaitForTheLicensee() {
+        final InMemoryLicensing refusing = new InMemoryLicensing() {
+            @Override
+            public void setLicenseeProperty(final Account account, final String number, final String name,
+                    final String value) {
+                throw new LicensingException(400, "IllegalArgumentException");
+            }
+        };
+        sync = syncWith(refusing);
+        customer(null, Map.of());
+        buy(GRANT, 3);
+        syncAll(NOW);
+        ledger.setProperty("s", "c1", "tier", "gold");
+        refund("r1", 1);
+
+        syncAll(NOW);
+
+        assertThat(refusing.activeLicenses()).containsExactly("o1-a-1", "o1-a-2");
+        assertThat(grantRow(GRANT)).containsEntry("dirty", true).containsEntry("attempts", 1)
+                .containsEntry("last_error", "400 IllegalArgumentException");
+    }
+
+    @Test
+    void aRefundOfAnUnrecordedLicenseDoesNotWaitForTheLicensee() {
+        customer(null, Map.of());
+        buy(GRANT, 1);
+        nlic.answersLost = true;
+        nlic.failAfter = 3; // the license is created, the answer lost
+        syncAll(NOW);
+        assertThat(nlic.activeLicenses()).containsExactly("o1-a-1");
+        assertThat(unitStates()).isEmpty();
+        ledger.customer("s", "P1", "c1", null, Map.of("tier", "gold"));
+        refund("r1", null);
+
+        nlic.answersLost = false;
+        nlic.failAfter = nlic.calls + 2; // enough to find and deactivate it, not for the licensee
+        syncAll(NOW);
+
+        assertThat(nlic.activeLicenses()).isEmpty();
+        assertThat(grantRow(GRANT)).containsEntry("dirty", true);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = { true, false })
+    void aLicenseOfAnotherLicenseeIsLeftAlone(final boolean active) {
+        nlic.licensees.put("c0", new HashMap<>());
+        nlic.createLicense(null, "c0", "E1", "o1-a-1", Map.of());
+        nlic.licenses.get("o1-a-1").active = active;
+        customer(null, Map.of());
+        buy(GRANT, 1);
+
+        syncAll(NOW);
+        assertThat(grantRow(GRANT)).containsEntry("last_error", "license belongs to another licensee");
+        assertThat(unitStates()).isEmpty();
+
+        refund("r1", null);
+        syncAll(NOW);
+        assertThat(grantRow(GRANT)).containsEntry("last_error", "license belongs to another licensee");
+        assertThat(nlic.licenses.get("o1-a-1").active).isEqualTo(active);
+        assertThat(nlic.licenses.get("o1-a-1").deactivatedBy).isNull();
+        assertThat(count("change_log")).isZero();
+    }
+
+    @Test
+    void aLicenseIsTakenOverIfTheCustomerIsNotKnown() {
+        nlic.licensees.put("c0", new HashMap<>());
+        nlic.createLicense(null, "c0", "E1", "o1-a-1", Map.of());
+        ledger.grant(new GrantRequest("s", GRANT, null, "a", null, Map.of(), 1, true));
+        refund("r1", null);
+
+        syncAll(NOW);
+
+        assertThat(nlic.activeLicenses()).isEmpty();
+        assertThat(nlic.licenses.get("o1-a-1").deactivatedBy).isEqualTo("r1");
+    }
+
+    @Test
+    void aDeactivationWhoseAnswerWasLostIsFinishedWhateverIsOwedByThen() {
+        customer(null, Map.of());
+        buy(GRANT, 3);
+        syncAll(NOW);
+        refund("r1", 1);
+        nlic.answersLost = true;
+        nlic.failAfter = nlic.calls;
+        syncAll(NOW);
+        assertThat(nlic.activeLicenses()).containsExactly("o1-a-1", "o1-a-2");
+        assertThat(changesOf("license.deactivated")).isEmpty();
+
+        buy(GRANT, 4);
+        nlic.failAfter = Integer.MAX_VALUE;
+        syncAll(NOW);
+
+        assertThat(nlic.activeLicenses()).containsExactly("o1-a-1", "o1-a-2", "o1-a-4");
+        assertThat(unitStates()).containsExactly("1 ACTIVE", "2 ACTIVE", "3 INACTIVE", "4 ACTIVE");
+        assertThat(changesOf("license.deactivated")).containsExactly("o1-a-3");
+        assertThat(nlic.licenses.get("o1-a-3").deactivatedBy).isEqualTo("r1");
+    }
 
     @Test
     void aTimeVolumeTemplateStartsNow() {
@@ -314,8 +560,8 @@ abstract class GrantSyncTest {
 
     /** With a lost answer, the call took effect but nothing was recorded: as after a crash between the two. */
     @ParameterizedTest
-    @ValueSource(booleans = { false, true })
-    void aStopAfterAnyCallIsHarmless(final boolean answersLost) {
+    @CsvSource({ "false, false", "false, true", "true, false", "true, true" })
+    void aStopAfterAnyCallIsHarmless(final boolean answersLost, final boolean raised) {
         int calls = Integer.MAX_VALUE;
         for (int k = 0; k <= calls; k++) {
             final InMemoryLicensing server = new InMemoryLicensing();
@@ -332,16 +578,22 @@ abstract class GrantSyncTest {
             ledger.revoke(new RevocationRequest("s", number, "a", "r1", 1, Report.ALWAYS, null));
             syncAll(NOW);
             final boolean stopped = server.calls > k;
+            if (raised) {
+                ledger.grant(new GrantRequest("s", number, customer, "a", "E1", Map.of(), 4, true));
+            }
             server.failAfter = Integer.MAX_VALUE;
             syncAll(NOW.plusSeconds(3600));
 
             assertThat(server.licensees).as("after call " + k)
                     .isEqualTo(Map.of(customer, Map.of("tier", "gold", "aliases", ALIASES)));
-            assertThat(server.activeLicenses()).as("after call " + k).containsExactly(number + "-1", number + "-2");
-            assertThat(jdbc.sql("""
-                    SELECT license FROM change_log WHERE type = 'license.created' AND license LIKE ? ORDER BY license
-                    """).param(number + "-%").query(String.class).list()).as("after call " + k)
-                    .containsExactlyElementsOf(server.licenses.keySet());
+            assertThat(server.activeLicenses()).as("after call " + k).hasSize(raised ? 3 : 2)
+                    .contains(number + "-1", number + "-2");
+            assertThat(changesOf("license.created")).as("after call " + k)
+                    .filteredOn(license -> license.startsWith(number + "-"))
+                    .containsExactlyInAnyOrderElementsOf(server.licenses.keySet());
+            assertThat(changesOf("license.deactivated")).as("after call " + k)
+                    .filteredOn(license -> license.startsWith(number + "-"))
+                    .hasSize(server.licenses.size() - server.activeLicenses().size());
             assertThat(ledger.dueGrants(NOW.plusSeconds(86_400), 1)).as("after call " + k).isEmpty();
             if (!stopped) {
                 calls = k;
@@ -528,8 +780,18 @@ abstract class GrantSyncTest {
         return jdbc.sql("SELECT next_attempt_at FROM license_grant").query(OffsetDateTime.class).single().toInstant();
     }
 
+    private Instant nextCustomerAttempt() {
+        return jdbc.sql("SELECT next_attempt_at FROM customer").query(OffsetDateTime.class).single().toInstant();
+    }
+
     private Map<String, Object> customerRow() {
-        return jdbc.sql("SELECT alias, synced FROM customer WHERE number = 'c1'").query().singleRow();
+        return jdbc.sql("SELECT * FROM customer WHERE number = 'c1'").query().singleRow();
+    }
+
+    /** The licenses that changes of this type are about. */
+    private List<String> changesOf(final String type) {
+        return jdbc.sql("SELECT license FROM change_log WHERE type = ? ORDER BY seq").param(type)
+                .query(String.class).list();
     }
 
     private List<String> unitStates() {

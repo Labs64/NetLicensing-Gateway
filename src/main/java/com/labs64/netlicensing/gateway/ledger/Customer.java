@@ -12,7 +12,8 @@ import java.util.Map;
  * @param synced whether NetLicensing has the properties
  */
 public record Customer(String source, String number, String productNumber, String alias,
-        Map<String, String> properties, Map<String, String> setProperties, boolean licenseeExists, boolean synced) {
+        Map<String, String> properties, Map<String, String> setProperties, boolean licenseeExists, boolean synced,
+        int attempts) {
 
     /** Without buyer data. */
     @Override
