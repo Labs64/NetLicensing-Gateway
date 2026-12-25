@@ -83,7 +83,8 @@ public class Inbox {
 
     /**
      * Saves all events of a request, or none if this fails. One that is known already changes nothing, unless it has
-     * failed: then it is new again, with the content it has now. One that is still new is tried at once.
+     * failed, or was ignored and no longer is: then it is new again, with the content it has now. One that is still
+     * new is tried at once.
      *
      * @throws UnstorableEventException if an event has an id or a type that cannot be stored
      */
@@ -115,10 +116,12 @@ public class Inbox {
                 ON CONFLICT DO NOTHING
                 """).params(source.name(), event.id(), event.type(), state, content, utc(Instant.now()))
                 .update() == 0) {
-            final Optional<Long> failed = jdbc.sql("""
-                    SELECT id FROM event WHERE source = ? AND event_id = ? AND type = ? AND state = 'FAILED' FOR UPDATE
-                    """).params(source.name(), event.id(), event.type()).query(Long.class).optional();
-            if (failed.isEmpty()) {
+            final Optional<Long> revived = jdbc.sql("""
+                    SELECT id FROM event WHERE source = ? AND event_id = ? AND type = ? AND state IN ('FAILED', ?)
+                    FOR UPDATE
+                    """).params(source.name(), event.id(), event.type(), ignored ? "FAILED" : "IGNORED")
+                    .query(Long.class).optional();
+            if (revived.isEmpty()) {
                 jdbc.sql("""
                         DELETE FROM event_retry WHERE event_row IN
                             (SELECT id FROM event WHERE source = ? AND event_id = ? AND type = ? AND state = 'NEW')
@@ -127,9 +130,9 @@ public class Inbox {
                 return;
             }
             jdbc.sql("UPDATE event SET state = ?, reason = NULL, content = ? WHERE id = ?")
-                    .params(state, content, failed.get()).update();
+                    .params(state, content, revived.get()).update();
             if (ignored) {
-                ledger.resolve(problemKey(failed.get()));
+                ledger.resolve(problemKey(revived.get()));
             }
         }
         if (ignored) {

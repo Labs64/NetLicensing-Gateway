@@ -230,6 +230,27 @@ abstract class InboxTest {
         assertThat(ledger.problems()).isEmpty();
     }
 
+    /** For example a test order that is sent again after the settings allow them. */
+    @Test
+    void anIgnoredEventIsAppliedOnceItIsWanted() {
+        final JavaSource source = new JavaSource((event, writer) -> {
+        });
+        final Inbox inbox = new ExampleInbox(database, "", source).inbox;
+        final Event unwanted = new Event("e1", "known", true, Map.of("a", 1));
+        inbox.save(source, List.of(unwanted));
+        inbox.save(source, List.of(unwanted));
+        assertThat(states()).containsExactly("e1 IGNORED");
+
+        inbox.save(source, List.of(known("e1")));
+        assertThat(states()).containsExactly("e1 NEW");
+        assertThat(jdbc.sql("SELECT content FROM event").query(String.class).single()).isNotNull();
+        inbox.applyNext();
+        assertThat(states()).containsExactly("e1 APPLIED");
+
+        inbox.save(source, List.of(unwanted));
+        assertThat(states()).containsExactly("e1 APPLIED");
+    }
+
     @Test
     void ofManySavingOneEventOneIsStored() throws Exception {
         final CountDownLatch start = new CountDownLatch(1);
