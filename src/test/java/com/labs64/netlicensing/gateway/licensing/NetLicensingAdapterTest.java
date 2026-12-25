@@ -118,6 +118,19 @@ class NetLicensingAdapterTest {
     }
 
     @Test
+    void deactivatingAMissingLicenseIsToldApart() {
+        NLIC.stubFor(post(urlPathEqualTo("/core/v2/rest/license/N1"))
+                .willReturn(NlicStubs.error(400, "NotFoundException", "no license")));
+        NLIC.stubFor(post(urlPathEqualTo("/core/v2/rest/license/N2"))
+                .willReturn(NlicStubs.error(500, "ServiceException", "boom")));
+
+        assertThatThrownBy(() -> adapter.deactivateLicense(account(), "N1", "r1"))
+                .isInstanceOfSatisfying(LicensingException.class, e -> assertThat(e.isNotFound()).isTrue());
+        assertThatThrownBy(() -> adapter.deactivateLicense(account(), "N2", "r1"))
+                .isInstanceOfSatisfying(LicensingException.class, e -> assertThat(e.isNotFound()).isFalse());
+    }
+
+    @Test
     void specialCharactersInNumbersArriveIntact() {
         final String path = "/core/v2/rest/license/o1-a%2Fb%20c%26d%3Fe%23-1";
         NLIC.stubFor(get(urlEqualTo(path)).willReturn(NlicStubs.item("License", LICENSE)));

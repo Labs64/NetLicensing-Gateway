@@ -11,6 +11,7 @@ import java.time.temporal.ChronoUnit;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.TreeMap;
 import java.util.UUID;
 
@@ -18,8 +19,10 @@ import javax.sql.DataSource;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.jdbc.support.SQLErrorCodeSQLExceptionTranslator;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -49,7 +52,10 @@ public class Ledger implements LedgerWriter {
     private final TransactionTemplate transaction;
 
     public Ledger(final DataSource dataSource) {
-        this.jdbc = JdbcClient.create(dataSource);
+        final JdbcTemplate template = new JdbcTemplate(dataSource);
+        // the default one does not recognise a lock timeout of either database
+        template.setExceptionTranslator(new SQLErrorCodeSQLExceptionTranslator(dataSource));
+        this.jdbc = JdbcClient.create(template);
         this.transaction = new TransactionTemplate(new DataSourceTransactionManager(dataSource));
     }
 
@@ -64,26 +70,26 @@ public class Ledger implements LedgerWriter {
     public void customer(final String source, final String productNumber, final String number, final String alias,
             final Map<String, String> properties) {
         transaction.executeWithoutResult(status -> {
-            final Map<String, String> known = lockCustomer(source, number);
+            final Customer known = lockCustomer(source, number);
             jdbc.sql("""
                     UPDATE customer SET product_number = COALESCE(product_number, :product),
-                        alias = CASE WHEN synced THEN NULL ELSE COALESCE(:alias, alias) END
+                        alias = CASE WHEN licensee_exists THEN NULL ELSE COALESCE(:alias, alias) END
                     WHERE source = :source AND number = :number
                     """).param("product", productNumber).param("alias", alias)
                     .param("source", source).param("number", number).update();
-            final Map<String, String> merged = new LinkedHashMap<>(known);
+            final Map<String, String> merged = new LinkedHashMap<>(known.properties());
             properties.forEach(merged::putIfAbsent);
-            storeProperties(source, number, known, merged);
+            storeProperties(known, merged, known.setProperties());
         });
     }
 
     @Override
     public void setProperty(final String source, final String number, final String name, final String value) {
         transaction.executeWithoutResult(status -> {
-            final Map<String, String> known = lockCustomer(source, number);
-            final Map<String, String> merged = new LinkedHashMap<>(known);
+            final Customer known = lockCustomer(source, number);
+            final Map<String, String> merged = new LinkedHashMap<>(known.setProperties());
             merged.put(name, value);
-            storeProperties(source, number, known, merged);
+            storeProperties(known, known.properties(), merged);
         });
     }
 
@@ -180,6 +186,26 @@ public class Ledger implements LedgerWriter {
                 """).param("now", utc(now)).param("limit", limit).query(this::readGrant).list();
     }
 
+    public Optional<Customer> findCustomer(final String source, final String number) {
+        return jdbc.sql("SELECT * FROM customer WHERE source = ? AND number = ?").params(source, number)
+                .query(this::readCustomer).optional();
+    }
+
+    /** From now on the customer's e-mail address is not stored. */
+    public void licenseeExists(final Customer customer) {
+        jdbc.sql("UPDATE customer SET licensee_exists = TRUE, alias = NULL WHERE source = ? AND number = ?")
+                .params(customer.source(), customer.number()).update();
+    }
+
+    /** NetLicensing has the properties of this customer. Does nothing if they have changed since it was read. */
+    public void customerSynced(final Customer customer) {
+        jdbc.sql("""
+                UPDATE customer SET synced = TRUE
+                WHERE source = ? AND number = ? AND properties = ? AND set_properties = ?
+                """).params(customer.source(), customer.number(), json.writeValueAsString(customer.properties()),
+                        json.writeValueAsString(customer.setProperties())).update();
+    }
+
     /** How many units the customer should have now, whatever the ledger said when the grant was read. */
     public int owed(final Grant grant) {
         return jdbc.sql(OWED).param("id", grant.id()).query(Integer.class).single();
@@ -237,16 +263,29 @@ public class Ledger implements LedgerWriter {
         });
     }
 
-    /** The first revocation that has not yet deactivated all its units; empty if it has no reason or there is none. */
+    /**
+     * The revocation that the next unit is deactivated for; empty if it has no reason or there is none. Units that were
+     * never created used up the earliest revocations, each deactivated unit used up a part of its own.
+     */
     public String reasonFor(final Grant grant) {
-        return jdbc.sql("""
-                SELECT r.reason FROM revocation r
-                WHERE r.source = :source AND r.grant_number = :number AND (r.units IS NULL OR r.units >
-                    (SELECT COUNT(*) FROM license_unit u
-                     WHERE u.grant_id = :id AND u.state = 'INACTIVE' AND u.reason = r.reason))
-                ORDER BY r.id LIMIT 1
-                """).param("source", grant.source()).param("number", grant.number()).param("id", grant.id())
-                .query(String.class).optional().orElse("");
+        final List<Unused> revocations = jdbc.sql("""
+                SELECT r.reason, r.units - (SELECT COUNT(*) FROM license_unit u
+                    WHERE u.grant_id = :id AND u.state = 'INACTIVE' AND u.reason = r.reason) AS unused
+                FROM revocation r WHERE r.source = :source AND r.grant_number = :number ORDER BY r.id
+                """).param("id", grant.id()).param("source", grant.source()).param("number", grant.number())
+                .query((row, index) -> new Unused(row.getString("reason"), row.getObject("unused", Long.class)))
+                .list();
+        long neverCreated = jdbc.sql("""
+                SELECT g.bought - (SELECT COUNT(*) FROM license_unit u WHERE u.grant_id = g.id)
+                FROM license_grant g WHERE g.id = ?
+                """).param(grant.id()).query(Long.class).single();
+        for (final Unused revocation : revocations) {
+            if (revocation.units() == null || revocation.units() > neverCreated) {
+                return revocation.reason();
+            }
+            neverCreated -= Math.max(0, revocation.units());
+        }
+        return "";
     }
 
     /**
@@ -323,26 +362,28 @@ public class Ledger implements LedgerWriter {
 
     // parts of the above, always inside its transaction
 
-    /** Creates the customer if needed, so that there is a row to lock. Returns its properties. */
-    private Map<String, String> lockCustomer(final String source, final String number) {
+    /** Creates the customer if needed, so that there is a row to lock. */
+    private Customer lockCustomer(final String source, final String number) {
         jdbc.sql("INSERT INTO customer (source, number) VALUES (?, ?) ON CONFLICT DO NOTHING")
                 .params(source, number).update();
-        return texts(jdbc.sql("SELECT properties FROM customer WHERE source = ? AND number = ? FOR UPDATE")
-                .params(source, number).query(String.class).single());
+        return jdbc.sql("SELECT * FROM customer WHERE source = ? AND number = ? FOR UPDATE")
+                .params(source, number).query(this::readCustomer).single();
     }
 
     /** Changed properties reach NetLicensing with the next sync of any grant, so the customer's grants become due. */
-    private void storeProperties(final String source, final String number, final Map<String, String> known,
-            final Map<String, String> properties) {
-        if (properties.equals(known)) {
+    private void storeProperties(final Customer known, final Map<String, String> properties,
+            final Map<String, String> setProperties) {
+        if (properties.equals(known.properties()) && setProperties.equals(known.setProperties())) {
             return;
         }
-        jdbc.sql("UPDATE customer SET properties = ?, synced = FALSE WHERE source = ? AND number = ?")
-                .params(json.writeValueAsString(properties), source, number).update();
+        jdbc.sql("""
+                UPDATE customer SET properties = ?, set_properties = ?, synced = FALSE WHERE source = ? AND number = ?
+                """).params(json.writeValueAsString(properties), json.writeValueAsString(setProperties),
+                        known.source(), known.number()).update();
         jdbc.sql("""
                 UPDATE license_grant SET dirty = TRUE, next_attempt_at = NULL
                 WHERE source = ? AND customer_number = ?
-                """).params(source, number).update();
+                """).params(known.source(), known.number()).update();
     }
 
     private boolean insertLink(final String source, final String number, final String system,
@@ -426,6 +467,12 @@ public class Ledger implements LedgerWriter {
                 row.getInt("attempts"));
     }
 
+    private Customer readCustomer(final ResultSet row, final int index) throws SQLException {
+        return new Customer(row.getString("source"), row.getString("number"), row.getString("product_number"),
+                row.getString("alias"), texts(row.getString("properties")), texts(row.getString("set_properties")),
+                row.getBoolean("licensee_exists"), row.getBoolean("synced"));
+    }
+
     private Map<String, String> texts(final String properties) {
         return json.readValue(properties, TEXTS);
     }
@@ -437,6 +484,10 @@ public class Ledger implements LedgerWriter {
     /** The drivers take no Instant. */
     private static OffsetDateTime utc(final Instant instant) {
         return instant.atOffset(ZoneOffset.UTC);
+    }
+
+    /** @param units how many units the revocation can still deactivate, null if any number */
+    private record Unused(String reason, Long units) {
     }
 
     private final class EventWriter implements LedgerWriter {

@@ -238,7 +238,7 @@ abstract class LedgerTest {
         writer.customer("s", "P1", "c1", null, Map.of());
         writer.setProperty("s", "c1", "tier", "gold");
 
-        assertThat(customer("properties")).isEqualTo("{\"tier\":\"gold\"}");
+        assertThat(customer("set_properties")).isEqualTo("{\"tier\":\"gold\"}");
         assertThat(writer.link("s", "c1", "crm", "77")).isTrue();
         assertThat(writer.claim("s", "k", "o1")).isTrue();
         assertThat(writer.claim("s", "k", "o2")).isFalse();
@@ -291,7 +291,9 @@ abstract class LedgerTest {
         assertThat(customer("properties")).isEqualTo("{\"a\":\"1\",\"b\":\"2\"}");
 
         ledger.setProperty("s", "c1", "a", "3");
-        assertThat(customer("properties")).isEqualTo("{\"a\":\"3\",\"b\":\"2\"}");
+        ledger.setProperty("s", "c1", "a", "4");
+        assertThat(customer("properties")).isEqualTo("{\"a\":\"1\",\"b\":\"2\"}");
+        assertThat(customer("set_properties")).isEqualTo("{\"a\":\"4\"}");
     }
 
     @Test
@@ -306,18 +308,62 @@ abstract class LedgerTest {
     }
 
     @Test
+    void theAliasIsNotStoredAgainAfterAPropertyChanged() {
+        ledger.customer("s", "P1", "c1", "jane@x.test", Map.of("a", "1"));
+        ledger.licenseeExists(known());
+        assertThat(customer("alias")).isNull();
+        assertThat(customer("synced")).isEqualTo(false);
+
+        ledger.customerSynced(known());
+        ledger.setProperty("s", "c1", "a", "2");
+        ledger.customer("s", "P1", "c1", "jane@x.test", Map.of("b", "1"));
+
+        assertThat(customer("alias")).isNull();
+        assertThat(customer("synced")).isEqualTo(false);
+    }
+
+    @Test
+    void aCustomerIsReadAsRecorded() {
+        ledger.customer("s", "P1", "c1", "jane@x.test", Map.of("a", "1"));
+        ledger.setProperty("s", "c1", "b", "2");
+
+        assertThat(known()).isEqualTo(new Customer("s", "c1", "P1", "jane@x.test", Map.of("a", "1"),
+                Map.of("b", "2"), false, false));
+        assertThat(ledger.findCustomer("other", "c1")).isEmpty();
+    }
+
+    @Test
+    void aCustomerIsSyncedOnlyWithThePropertiesThatWereSent() {
+        ledger.customer("s", "P1", "c1", null, Map.of("a", "1", "b", "1"));
+        ledger.setProperty("s", "c1", "c", "1");
+        final Customer first = known();
+        ledger.setProperty("s", "c1", "c", "2");
+        ledger.customerSynced(first);
+        assertThat(customer("synced")).isEqualTo(false);
+
+        final Customer second = known();
+        ledger.customer("s", "P1", "c1", null, Map.of("d", "1"));
+        ledger.customerSynced(second);
+        assertThat(customer("synced")).isEqualTo(false);
+
+        ledger.customerSynced(known());
+        assertThat(customer("synced")).isEqualTo(true);
+    }
+
+    @Test
     void aPropertyMayComeBeforeItsCustomer() {
         ledger.setProperty("s", "c1", "a", "1");
         ledger.customer("s", "P1", "c1", "jane@x.test", Map.of());
 
         assertThat(customer("product_number")).isEqualTo("P1");
         assertThat(customer("alias")).isEqualTo("jane@x.test");
-        assertThat(customer("properties")).isEqualTo("{\"a\":\"1\"}");
+        assertThat(customer("set_properties")).isEqualTo("{\"a\":\"1\"}");
     }
 
     @Test
     void onlyAChangedPropertyMakesTheGrantsOfTheCustomerDue() {
         ledger.customer("s", "P1", "c1", null, Map.of("a", "1"));
+        ledger.setProperty("s", "c1", "a", "1");
         buy(1);
         customerIsSynced();
         settle();
@@ -529,6 +575,31 @@ abstract class LedgerTest {
 
         assertThat(reasons).containsExactly("r1", "r1", "", "r3", "r3");
         assertThat(changes().get(7)).as("no reason").doesNotContainKey("reason");
+    }
+
+    @Test
+    void unitsNeverCreatedUseUpTheEarliestRevocations() {
+        buy(3);
+        refund("r1", 1);
+        ledger.unitCreated(grant(), 1);
+        ledger.unitCreated(grant(), 2);
+        refund("r2", 1);
+
+        assertThat(ledger.reasonFor(grant())).isEqualTo("r2");
+    }
+
+    @Test
+    void unitsNeverCreatedUseUpAPartOfARevocation() {
+        buy(4);
+        refund("r1", 2);
+        ledger.unitCreated(grant(), 1);
+        ledger.unitCreated(grant(), 2);
+        ledger.unitCreated(grant(), 3);
+
+        assertThat(ledger.reasonFor(grant())).isEqualTo("r1");
+        ledger.unitDeactivated(grant(), 3, "r1");
+        refund("r2", null);
+        assertThat(ledger.reasonFor(grant())).isEqualTo("r2");
     }
 
     // when a grant is due
@@ -758,12 +829,16 @@ abstract class LedgerTest {
 
     /** As after the licensee was created. */
     private void customerIsSynced() {
-        jdbc.sql("UPDATE customer SET synced = TRUE, alias = NULL").update();
+        jdbc.sql("UPDATE customer SET synced = TRUE, licensee_exists = TRUE, alias = NULL").update();
     }
 
     private Object customer(final String column) {
         return jdbc.sql("SELECT " + column + " FROM customer WHERE source = 's' AND number = 'c1'").query()
                 .singleRow().get(column);
+    }
+
+    private Customer known() {
+        return ledger.findCustomer("s", "c1").orElseThrow();
     }
 
     private Integer revokedUnits(final String reason) {

@@ -65,9 +65,9 @@ public class SourceRegistry {
         if (mapping == null) {
             throw new MappingException("source '" + name + "' has a secret but no mapping file");
         }
-        final Account account = new Account(
-                require(name, "base-url", first(source.baseUrl(), global == null ? null : global.baseUrl())),
-                require(name, "api-key", first(source.apiKey(), global == null ? null : global.apiKey())));
+        final Account account = Accounts.account(source, global);
+        require(name, "base-url", account.baseUrl());
+        require(name, "api-key", account.apiKey());
         final List<String> ignored = source.ignoredProducts() == null ? List.of() : source.ignoredProducts();
         return new SourceRuntime(mapping, source.secret(), account,
                 require(name, "product-number", source.productNumber()), parseProducts(name, source.products()),
@@ -100,11 +100,7 @@ public class SourceRegistry {
         return value;
     }
 
-    private static String first(final String preferred, final String fallback) {
-        return hasText(preferred) ? preferred : fallback;
-    }
-
-    private static boolean hasText(final String value) {
+    static boolean hasText(final String value) {
         return value != null && !value.isBlank();
     }
 

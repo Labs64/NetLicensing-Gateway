@@ -34,7 +34,6 @@ import com.labs64.netlicensing.service.LicenseeService;
 public class NetLicensingAdapter implements Licensing {
 
     private static final String DEACTIVATED_BY = "gwDeactivatedBy";
-    private static final String NOT_FOUND = "NotFoundException";
     private static final String DUPLICATE = "DuplicateEntityException";
 
     @FunctionalInterface
@@ -125,7 +124,7 @@ public class NetLicensingAdapter implements Licensing {
         try {
             return Optional.of(call(call));
         } catch (final LicensingException e) {
-            if (NOT_FOUND.equals(e.errorId())) {
+            if (e.isNotFound()) {
                 return Optional.empty();
             }
             throw e;

@@ -11,9 +11,9 @@ import java.util.Set;
 
 import com.labs64.netlicensing.gateway.config.SourceRuntime;
 import com.labs64.netlicensing.gateway.engine.Event;
-import com.labs64.netlicensing.gateway.engine.InMemoryLicensing;
 import com.labs64.netlicensing.gateway.engine.MappingEngine;
 import com.labs64.netlicensing.gateway.licensing.Account;
+import com.labs64.netlicensing.gateway.licensing.InMemoryLicensing;
 import com.labs64.netlicensing.gateway.mapping.MappingLoader;
 import com.labs64.netlicensing.gateway.web.EventParser;
 

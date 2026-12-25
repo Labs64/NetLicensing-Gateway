@@ -16,6 +16,7 @@ import org.springframework.boot.test.system.OutputCaptureExtension;
 
 import com.labs64.netlicensing.gateway.config.SourceRuntime;
 import com.labs64.netlicensing.gateway.licensing.Account;
+import com.labs64.netlicensing.gateway.licensing.InMemoryLicensing;
 import com.labs64.netlicensing.gateway.mapping.MappingLoader;
 import com.labs64.netlicensing.gateway.support.SafeLog;
 
@@ -112,6 +113,7 @@ class MappingEngineTest {
 
     @Test
     void createWithoutQuantityUsesTheNumberAndTimeVolumeStartsNow() {
+        nlic.licensees.put("acc1", Map.of());
         nlic.timeVolumeTemplates.add("E2");
 
         process("single", Map.of("acc", "acc1", "order", "o9", "p", "b"));
@@ -220,6 +222,7 @@ class MappingEngineTest {
 
     @Test
     void singleDeactivationHonoursOnMissing() {
+        nlic.licensees.put("acc1", Map.of());
         assertThatThrownBy(() -> process("revoke", Map.of("order", "o1"))).isInstanceOf(EventFailedException.class);
 
         process("forget", Map.of("order", "o1"));

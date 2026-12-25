@@ -7,6 +7,7 @@ package com.labs64.netlicensing.gateway.licensing;
 public class LicensingException extends RuntimeException {
 
     private static final long serialVersionUID = 1L;
+    private static final String NOT_FOUND = "NotFoundException";
 
     private final int status;
     private final String errorId;
@@ -23,5 +24,10 @@ public class LicensingException extends RuntimeException {
 
     public String errorId() {
         return errorId;
+    }
+
+    /** Whether the entity does not exist, which NetLicensing answers with status 400. */
+    public boolean isNotFound() {
+        return NOT_FOUND.equals(errorId);
     }
 }
