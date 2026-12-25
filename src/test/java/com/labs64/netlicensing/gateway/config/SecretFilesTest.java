@@ -11,6 +11,7 @@ import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
@@ -30,6 +31,7 @@ import org.springframework.boot.logging.DeferredLogs;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.core.env.ConfigurableEnvironment;
+import org.springframework.core.env.MapPropertySource;
 import org.springframework.core.env.StandardEnvironment;
 import org.springframework.core.env.SystemEnvironmentPropertySource;
 import org.springframework.core.io.ClassPathResource;
@@ -45,7 +47,13 @@ class SecretFilesTest {
 
     /** What the application sees: the variables, the files and application.yml. */
     private ConfigurableEnvironment environment(final Path files) {
+        return environment(files, Map.of());
+    }
+
+    /** @param arguments from the command line or -D, which come before the variables */
+    private ConfigurableEnvironment environment(final Path files, final Map<String, Object> arguments) {
         final StandardEnvironment environment = new StandardEnvironment();
+        environment.getPropertySources().addFirst(new MapPropertySource("arguments", arguments));
         final String name = StandardEnvironment.SYSTEM_ENVIRONMENT_PROPERTY_SOURCE_NAME;
         environment.getPropertySources().replace(name, new SystemEnvironmentPropertySource(name, variables));
         final DeferredLogs logs = new DeferredLogs();
@@ -111,6 +119,8 @@ class SecretFilesTest {
             "${a${b}\\${c:d}}", "{\\${\\\\a${}", "$${a}$",
             "a\\b", "${x}", "#{1+1}" })
     void aValueIsTakenAsItIs(final String value) throws IOException {
+        // bash sets it for everything it starts
+        variables.put("_", "/usr/bin/java");
         file("GATEWAY_DATABASE_PASSWORD", value);
         file("GATEWAY_TARGETS_MYCRM_SECRET", value);
         // the other kinds of settings, as variables: in application.yml, or only bound by their names
@@ -133,6 +143,31 @@ class SecretFilesTest {
         assertThat(properties.targets().get("other").secret()).isEqualTo(value);
         assertThat(environment(dir.resolve("missing")).getProperty("gateway.database.user"))
                 .as("without files").isEqualTo(value);
+    }
+
+    /** Whatever name stands for a dollar sign meanwhile, nothing else can give it a value. */
+    @Test
+    void noOtherSettingChangesAValue() throws IOException {
+        final String value = "a${b}\\${c}\\\\${";
+        file("SHOP_SECRET", value);
+        variables.put("NETLICENSING_API_KEY", value);
+        final String raw = environment(dir).getPropertySources().get("systemEnvironment")
+                .getProperty("NETLICENSING_API_KEY").toString();
+        final Map<String, Object> others = new HashMap<>();
+        Pattern.compile("\\$\\{([^:}]+)").matcher(raw).results().map(name -> name.group(1)).forEach(name -> {
+            others.put(name, "other");
+            variables.put(name, "other");
+            variables.put(name.replaceAll("[-.]", "_").toUpperCase(Locale.ROOT), "other");
+            variables.put(name.replace("-", "").replace('.', '_').toUpperCase(Locale.ROOT), "other");
+        });
+        assertThat(others).isNotEmpty();
+
+        final ConfigurableEnvironment environment = environment(dir, others);
+
+        assertThat(environment.getProperty("gateway.netlicensing.api-key")).isEqualTo(value);
+        assertThat(environment.getProperty("gateway.sources.shop.secret")).isEqualTo(value);
+        assertThat(Binder.get(environment).bind("gateway", GatewayProperties.class).get().sources().get("shop")
+                .secret()).isEqualTo(value);
     }
 
     static Stream<Arguments> settings() throws IOException {

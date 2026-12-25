@@ -61,8 +61,7 @@ What was bought and which licenses exist is kept in one of two places:
   gone with the container.
 - **PostgreSQL**, for any number of containers: `GATEWAY_DATABASE_URL` (`jdbc:postgresql://host/database`),
   `GATEWAY_DATABASE_USER` and `GATEWAY_DATABASE_PASSWORD`. `/data` is not used then. A URL that holds a login
-  (`user:password@`, `user=`, `password=`) is refused, as it would show up in the log; write an `@` that belongs to
-  something else as `%40`.
+  (`user:password@`, `user=`, `password=`) is refused, as it would show up in the log.
 
 The content of events is deleted `GATEWAY_EVENT_RETENTION` days after they were applied: 30 by default, at least 1.
 

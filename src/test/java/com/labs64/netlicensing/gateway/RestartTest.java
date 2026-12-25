@@ -37,7 +37,10 @@ import com.github.tomakehurst.wiremock.junit5.WireMockExtension;
 import com.github.tomakehurst.wiremock.stubbing.Scenario;
 import com.labs64.netlicensing.gateway.config.StorageConfig;
 
-/** The application as a process of its own: killed or stopped, then started again on the same data directory. */
+/**
+ * The application as a process of its own: killed or stopped, then started again on the same data directory. A shell
+ * starts it, which adds variables of its own.
+ */
 class RestartTest {
 
     @RegisterExtension
@@ -45,7 +48,8 @@ class RestartTest {
 
     private static final Duration LONG = Duration.ofSeconds(60);
     private static final Pattern PORT = Pattern.compile("Tomcat started on port (\\d+)");
-    private static final String TOKEN = "test-token";
+    /** Must arrive as it is, otherwise no event is accepted. */
+    private static final String TOKEN = "test-${x}-token${";
 
     @TempDir
     private Path dataDir;
@@ -166,14 +170,15 @@ class RestartTest {
 
     private void launch() throws IOException {
         log = Files.createTempFile(logs, "gateway", ".log");
-        final ProcessBuilder builder = new ProcessBuilder(
+        final ProcessBuilder builder = new ProcessBuilder("bash", "-c", "exec \"$@\"", "bash",
                 Path.of(System.getProperty("java.home"), "bin", "java").toString(),
                 GatewayApplication.class.getName(), "--server.port=0", "--gateway.data-dir=" + dataDir,
                 "--gateway.ops-socket=" + socket(),
                 "--gateway.netlicensing.base-url=" + NLIC.baseUrl() + "/core/v2/rest",
-                "--gateway.netlicensing.api-key=test-key", "--gateway.sources.example.secret=" + TOKEN,
+                "--gateway.netlicensing.api-key=test-key",
                 "--gateway.sources.example.product-number=P1", "--gateway.sources.example.products=pro=E1");
         builder.environment().put("CLASSPATH", System.getProperty("java.class.path"));
+        builder.environment().put("EXAMPLE_TOKEN", TOKEN);
         process = builder.redirectErrorStream(true).redirectOutput(log.toFile()).start();
     }
 

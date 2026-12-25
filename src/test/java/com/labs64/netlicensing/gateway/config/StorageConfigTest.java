@@ -142,9 +142,35 @@ class StorageConfigTest {
         assertThat(output.getAll()).contains("GATEWAY_DATABASE_USER").doesNotContain("private");
     }
 
+    /** The driver would log these, or at least a part. */
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "jdbc:postgresql://name:private%40localhost/db",
+            "jdbc:postgresql://name:private@localhost%2Fdb",
+            "jdbc:postgresql://name%3Aprivate%40localhost:1/db",
+            "jdbc:postgresql://name:private/localhost/db",
+            "jdbc:postgresql://localhost:1,name:private%40localhost:1/db",
+            "jdbc:postgresql://localhost:private/db",
+            "jdbc:postgresql://[::1]private/db",
+            "jdbc:postgresql://[private]:1/db",
+            "jdbc:postgresql://private",
+            "jdbc:postgresql://localhost:1private/db",
+            "jdbc:postgresql://localhost:99999/private",
+            "jdbc:postgresql://localhost:1/private%zz",
+            "jdbc:postgresql:/private",
+            "jdbc:postgresql:name:private%40localhost/db",
+            "jdbc:postgresql://,/private" })
+    void aWrongAddressIsRefusedAndNotShown(final String url, final CapturedOutput output) {
+        assertThatThrownBy(() -> startWith(Map.of("GATEWAY_DATABASE_URL", url)))
+                .hasStackTraceContaining("GATEWAY_DATABASE_URL");
+
+        assertThat(output.getAll()).contains("GATEWAY_DATABASE_URL").doesNotContain("private", "SQL state", "JDBC URL")
+                .containsAnyOf("is not an address like jdbc:postgresql://host:5432/database", "hold no login");
+    }
+
     @ParameterizedTest
     @ValueSource(strings = { "jdbc:postgresql://nowhere.invalid/db", "jdbc:postgresql://localhost:1/db",
-            "jdbc:postgresql://localhost:port/db" })
+            "jdbc:postgresql://[::1]:1/db?ApplicationName=a%40b", "jdbc:postgresql://localhost:1,my_host.invalid/db" })
     void aDatabaseThatCannotBeReachedStopsTheStart(final String url, final CapturedOutput output) {
         assertThatThrownBy(() -> startWith(login(url, "private-u", "private-p")))
                 .hasStackTraceContaining("Cannot connect to the database in GATEWAY_DATABASE_URL");

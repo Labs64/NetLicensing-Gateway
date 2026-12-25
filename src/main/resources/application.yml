@@ -15,8 +15,9 @@ spring:
 
 logging:
   level:
-    # shows the database URL, which can hold the password of a client key
+    # these show the database URL or parts of it, which can hold the password of a client key
     org.flywaydb.core.FlywayExecutor: warn
+    org.postgresql: error
 
 management:
   health:

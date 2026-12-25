@@ -36,10 +36,13 @@ public class SecretFiles implements EnvironmentPostProcessor {
     private static final Pattern VARIABLE = Pattern.compile("[A-Z][A-Z0-9_]*");
     /** The start of a placeholder up to its brace. */
     private static final Pattern DOLLAR = Pattern.compile("\\\\*\\$(?=\\{)");
+    /** The source that resolves what {@link #literal} puts there instead. */
+    private static final String DOLLARS = "literal.dollar-";
     private static final Pattern LAST_NEWLINE = Pattern.compile("\\r?\\n\\z");
 
     private final Log log;
     private final Path directory;
+    private final Map<String, Object> dollars = new HashMap<>();
 
     public SecretFiles(final DeferredLogFactory logs) {
         this(logs, DIRECTORY);
@@ -66,9 +69,11 @@ public class SecretFiles implements EnvironmentPostProcessor {
             log.info("Settings from files in " + directory + ": " + files.keySet());
             sources.addAfter(VARIABLES, new SystemEnvironmentPropertySource(SOURCE, files));
         }
+        // before every other source, so that none of them can have a different answer
+        sources.addFirst(new MapPropertySource(DOLLARS, dollars));
     }
 
-    private static Map<String, Object> variables(final ConfigurableEnvironment environment) {
+    private Map<String, Object> variables(final ConfigurableEnvironment environment) {
         final Map<String, Object> values = new HashMap<>();
         if (environment.getPropertySources().get(VARIABLES) instanceof MapPropertySource source) {
             source.getSource().forEach((name, value) -> values.put(name, literal(value.toString())));
@@ -94,11 +99,16 @@ public class SecretFiles implements EnvironmentPostProcessor {
 
     /**
      * Keeps Spring from replacing what looks like a placeholder, and from showing the value if it cannot: each dollar
-     * sign before a brace becomes the default of a placeholder that nothing sets. An escape character would not do, as
-     * it stays where the brace is never closed.
+     * sign before a brace becomes a placeholder of our own that stands for it, together with the backslashes before it,
+     * which would escape that placeholder. An escape character would not do, as it stays where the brace is never
+     * closed.
      */
-    private static String literal(final String value) {
-        return DOLLAR.matcher(value).replaceAll(start -> Matcher.quoteReplacement("${-:" + start.group() + "}"));
+    private String literal(final String value) {
+        return DOLLAR.matcher(value).replaceAll(start -> {
+            final String name = DOLLARS + start.group().length();
+            dollars.put(name, start.group());
+            return Matcher.quoteReplacement("${" + name + "}");
+        });
     }
 
     private static boolean isSetting(final Path file) {

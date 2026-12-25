@@ -40,8 +40,12 @@ public class StorageConfig {
     /** The error code of H2. */
     private static final int ALREADY_OPEN = 90020;
 
-    /** A login in the URL would be shown by the pool, the driver and Flyway. In a real one, "@" is written "%40". */
+    /** A login in the URL would be shown by the pool, the driver and Flyway. */
     private static final Pattern LOGIN = Pattern.compile("@|[?&]\\s*(user|password)\\s*=", Pattern.CASE_INSENSITIVE);
+    private static final String HOST = "([A-Za-z0-9._-]+|\\[[0-9A-Fa-f:.]+])(:\\d{1,5})?";
+    /** Hosts and a database, or only a database. Leaves no room for a login in another spelling. */
+    private static final Pattern ADDRESS = Pattern.compile(
+            "jdbc:postgresql:(//" + HOST + "(," + HOST + ")*/[^?]*|[^/:?%]*)(\\?.*)?");
 
     private static final Log LOG = LogFactory.getLog(StorageConfig.class);
 
@@ -51,7 +55,7 @@ public class StorageConfig {
         final String user = settings.getRequiredProperty(USER);
         final String password = settings.getRequiredProperty(PASSWORD);
         if (!url.isBlank()) {
-            requireNoLogin(url);
+            requireAddress(url);
             requireConnection(url, user, password);
         }
         return dataSource(url, user, password, dataDir, Path.of("/proc/self/mountinfo"));
@@ -100,10 +104,24 @@ public class StorageConfig {
         };
     }
 
-    private static void requireNoLogin(final String url) {
+    private static void requireAddress(final String url) {
         if (!url.startsWith("jdbc:postgresql:") || LOGIN.matcher(url).find()) {
             throw new IllegalStateException("GATEWAY_DATABASE_URL must start with jdbc:postgresql: and hold no login. "
                     + "Set GATEWAY_DATABASE_USER and GATEWAY_DATABASE_PASSWORD instead.");
+        }
+        if (!ADDRESS.matcher(url).matches() || !isReadable(url)) {
+            throw new IllegalStateException("GATEWAY_DATABASE_URL is not an address like "
+                    + "jdbc:postgresql://host:5432/database. A login belongs in GATEWAY_DATABASE_USER and "
+                    + "GATEWAY_DATABASE_PASSWORD.");
+        }
+    }
+
+    private static boolean isReadable(final String url) {
+        try {
+            DriverManager.getDriver(url);
+            return true;
+        } catch (final SQLException e) {
+            return false;
         }
     }
 
