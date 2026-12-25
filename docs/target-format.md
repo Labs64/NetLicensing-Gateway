@@ -50,7 +50,7 @@ A target is on once it has an address and a secret. They come from settings only
 The address must be `https` or `http` and must not hold a user name. Plain `http` is meant for a neighbouring container
 and logs a warning. With only one of both settings the Gateway does not start.
 
-The built-in target `webhook` sends every change in full, so an automation tool needs settings only.
+The built-in target `webhook` sends every change in full and signs it.
 
 ## Changes
 
@@ -72,7 +72,9 @@ The built-in target `webhook` sends every change in full, so an automation tool 
 | `reference` | For `attention.needed`: the event id or purchase number |
 
 Fields that do not apply are absent. A change never holds an e-mail address, event content or a secret. A value that
-may be an e-mail address is replaced by `***`; such an entry in `customerIds` is left out.
+may be an e-mail address is replaced by `***`; such an entry in `customerIds` is left out. If your customer numbers are
+e-mail addresses, `customer` is therefore always `***`: record an id of the other system with `licensee.link` and use
+`customerIds`.
 
 ## Messages
 
@@ -88,8 +90,70 @@ Each message is JSON, sent with `POST`. The header `webhook-id` holds the id of 
   delivery is given up and reported in the log.
 - A message can arrive more than once. Use `webhook-id` to drop repetitions.
 - The changes of one license arrive in order; a later one waits until the earlier one is delivered or given up.
-  Otherwise the order is not promised.
+  Otherwise the order is not promised. A delivery that was given up and is sent again with `gateway retry` can arrive
+  after later changes of its license, so compare `at`.
 - `when` is checked again before each attempt. A change that is no longer wanted by then, because the file was changed,
   is dropped.
 - A target that is switched on hears about changes from then on. If one is switched off, what still waits for it is
   kept for 7 days after the change.
+
+## n8n, Make and Zapier
+
+None of the three has a setting that checks Standard Webhooks, according to their documentation in December 2026. Let
+the Gateway send its secret in a header instead. For that, put this file into the directory named by
+`GATEWAY_MAPPINGS_DIR`. It replaces the built-in target `webhook` and keeps its settings `WEBHOOK_URL` and
+`WEBHOOK_SECRET`:
+
+```yaml
+target: webhook
+auth: { type: header, header: x-make-apikey }
+on:
+  license.created: {}
+  license.deactivated: {}
+  attention.needed: {}
+```
+
+`x-make-apikey` is the name that Make asks for; for n8n and Zapier you can choose another. Each tool answers with a
+success once it has taken the message. The Gateway then counts it as delivered, even if the workflow fails later. Use
+`webhook-id`, or `id` in the body, to drop repetitions.
+
+To send events to the Gateway, use the [generic format](mapping-format.md#generic-shop-and-billing). The simplest way is
+a copy of `shop.yaml` or `billing.yaml` with a `source` of its own and
+`verify: { type: token, header: X-Gateway-Token }`. The tool then sends the secret of that source in this header. The sections below say whether it can sign instead, which
+the shipped `shop` and `billing` ask for: the header `webhook-signature` is `v1,` followed by the base64 HMAC-SHA256 of
+`<webhook-id>.<webhook-timestamp>.<body>`, with the timestamp in seconds and exactly the body that is sent.
+
+This section follows the linked documentation; it was not tried with the tools themselves.
+
+### n8n
+
+- **Receive:** the [Webhook node](https://docs.n8n.io/integrations/builtin/core-nodes/n8n-nodes-base.webhook) with the
+  authentication **Header auth**, whose credential holds the header's name and the secret. Set `WEBHOOK_URL` to the
+  production URL, which works once the workflow is published. A signature would have to be checked by nodes of your own.
+- **Send:** the [HTTP Request node](https://docs.n8n.io/integrations/builtin/core-nodes/n8n-nodes-base.httprequest) with
+  **Header auth**. It can also send a signature: the
+  [Crypto node](https://docs.n8n.io/integrations/builtin/core-nodes/n8n-nodes-base.crypto) makes an HMAC with SHA256 and
+  BASE64. Send the body as **Raw**.
+
+### Make
+
+- **Receive:** a [custom webhook](https://apps.make.com/gateway) with an API key, which is the value of
+  `WEBHOOK_SECRET`. The header has to be `x-make-apikey`. If the queue of the webhook is full, Make answers with an
+  error and the Gateway tries again.
+- **Send:** the [HTTP module](https://apps.make.com/http) with the secret as an API key or in a header. For a signature,
+  the function [`sha256`](https://help.make.com/text-and-binary-functions) makes an HMAC if it gets a key, and can return
+  base64.
+
+### Zapier
+
+- **Receive:** the trigger [Catch Raw Hook](https://help.zapier.com/hc/en-us/articles/8496288690317) of Webhooks by
+  Zapier, which needs a paid plan. We found no setting that checks who is calling: whoever knows the address can start
+  the Zap, so keep it secret. This trigger passes on the headers, so a
+  [filter](https://help.zapier.com/hc/en-us/articles/8496276332557) as the first step can compare the secret. Use a
+  header name without underscores: a user
+  [reported](https://community.zapier.com/code-webhooks-52/unable-to-access-custom-headers-from-catch-raw-hooks-51220)
+  that one with underscores got lost. The body arrives as text.
+- **Send:** a [POST or Custom Request](https://help.zapier.com/hc/en-us/articles/8496326446989) of Webhooks by Zapier
+  with the secret under **Headers**. For the nested lists of the generic format, use Custom Request, which sends the JSON
+  as you typed it. We found no built-in way to sign; it would take a
+  [code step](https://help.zapier.com/hc/en-us/articles/8496310939021).

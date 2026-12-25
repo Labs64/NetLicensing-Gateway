@@ -74,16 +74,23 @@ order of a period create licenses:
 The same order can claim the period again, so a repeated event is harmless. If the `claim` step is skipped, `mine` is
 false and the period stays free. `claim` replaces `licensee.read`, which was removed in 3.1.
 
-The first order to claim a period wins: if a mid-period charge arrives before the renewal of that period, the charge is
-licensed and the renewal is not. A claim that is lost logs a warning with the event id.
+The first order to claim a period wins: if a charge in the middle of a period arrives before the renewal of that period,
+the charge is licensed and the renewal is not. A claim that is lost logs a warning with the event id.
 
 ## Rules
 
 - `events.id` must differ between events of the same type. A second event with the same id and type counts as a
-  repetition and changes nothing. At most 500 characters, and 200 for `events.type`.
+  repetition and changes nothing. An order number is therefore not enough for refunds: an order can have several, so
+  use the id of the refund. At most 500 characters, and 200 for `events.type`.
 - Derive numbers from the source's own ids. A repeated event then creates nothing new, and an existing license is never
   re-activated.
-- A `product` that is ignored is skipped; one that is neither mapped nor ignored fails the event.
+- Sources that use the same NetLicensing address must not produce the same license number. If two systems can have the
+  same order numbers, start the numbers of one with a text of its own:
+  `'"shop2-" + event.order.id + "-" + item.product'`.
+- A `product` that is ignored is skipped, also if it is mapped as well, and also by a refund or chargeback. To stop
+  selling a product, leave it in the product map. One that is neither mapped nor ignored fails a purchase.
+- `config.productIds` holds the products in the map now. A step that goes through it to take back a whole order misses
+  products that you have removed from the map since.
 - A count in `units` needs a `reason` (the refund id), stored with the license so a repeat deactivates nothing more.
   Without a `reason`, all revocations of one `number` count as the same.
 - One event must not deactivate the same `number` under the same `reason` twice if either time names a count in `units`:
@@ -105,7 +112,8 @@ tool such as n8n in between. Both verify with `standard-webhooks`. A source is o
 | `SHOP_PRODUCTS` | `BILLING_PRODUCTS` | `product=template,...` |
 | `SHOP_IGNORED_PRODUCTS` | `BILLING_IGNORED_PRODUCTS` | Products that get no license |
 
-For another verification or format, copy the mapping and change its `source`.
+For another verification or format, copy the mapping and change its `source`. How to send from n8n, Make or Zapier is
+described [with the targets](target-format.md#n8n-make-and-zapier).
 
 ```json
 {
@@ -123,10 +131,10 @@ For another verification or format, copy the mapping and change its `source`.
 | Source | `type` | Besides `id` and `type` | Effect |
 |---|---|---|---|
 | `shop` | `order.paid` | `customer`, `order` with `items` | Licenses `<order id>-<product>-<n>` for each item |
-| `shop` | `order.refunded` | `order.id`, `refund.id`, optional `order.items` | Take back the listed quantities, or the whole order if there is no `items` |
+| `shop` | `order.refunded` | `order.id`, `refund.id`, optional `order.items` | Take back the listed quantities, or the whole order if there is no `items`. That covers the products in `SHOP_PRODUCTS` |
 | `billing` | `charge.paid` | `customer`, `charge` with `items`, optional `subscription` | Licenses `<charge id>-<product>-<n>`, once per subscription period |
 | `billing` | `charge.refunded` | `charge.id`, `refund.id`, optional `charge.items` | As for the shop |
-| `billing` | `chargeback.created` | `charge.id` | Take back the whole charge |
+| `billing` | `chargeback.created` | `charge.id` | Take back the whole charge, as far as its products are in `BILLING_PRODUCTS` |
 | `billing` | `subscription.ended` | `charge.id` | For an immediate end: take back that charge. An end of the period needs no event |
 
 - `customer.email` and `customer.links` are optional.
@@ -140,8 +148,8 @@ For another verification or format, copy the mapping and change its `source`.
   only `null`, fails the event and takes nothing back.
 - `refund.id` makes a repeated refund harmless.
 - `id` identifies the event, together with `type`. Send the same one when you send an event again.
-- Order and charge ids must not be made up of another id plus `-` and a product: order `o` with product `a-1` and order
-  `o-a` with product `1` would both be `o-a-1`.
+- Order and charge ids must differ between all sources on one NetLicensing address. They must not be made up of
+  another id plus `-` and a product: order `o` with product `a-1` and order `o-a` with product `1` would both be `o-a-1`.
 
 Samples are in `samples/shop/` and `samples/billing/`.
 
@@ -151,5 +159,12 @@ Samples are in `samples/shop/` and `samples/billing/`.
 java -jar target/gateway.jar check src/main/resources/sources/fastspring.yaml samples/fastspring/order-completed.json
 ```
 
-It prints the writes it would make, and what is left waiting for its purchase. `--products id=template,...` checks the
-product map; `--existing n1,n2` declares licensees and licenses that already exist.
+It prints the writes it would make, and what is left waiting for its purchase.
+
+| Option | Use |
+|---|---|
+| `--products id=template,...` | Check with your product map. Without it every product counts as mapped, but `config.productIds` is empty. An event that goes through it, such as a chargeback, then finds nothing, and the check asks for this option |
+| `--existing n1,n2` | Licensees and licenses that already exist |
+| `--target <file>` | Also print the [messages](target-format.md) a target would get |
+
+Without a local build, use the image as shown in [Operating the Gateway](operations.md#commands).

@@ -1,6 +1,6 @@
 ---
 name: gateway-setup
-description: Use when deploying the Gateway for a vendor or connecting FastSpring (or another configured source) to their NetLicensing account.
+description: Use when deploying the Gateway for a vendor or connecting FastSpring, another source or a webhook target to it.
 ---
 
 # Set up a deployment
@@ -10,14 +10,20 @@ themselves.
 
 1. In NetLicensing, the product and its license templates must exist. Note the product number, template numbers and an
    API key that may create and update licensees and licenses.
-2. Try the sandbox first: `docker compose up --build --detach --wait`, then
-   `local/send-event.sh fastspring samples/fastspring/order-completed.json` (expect `200`), then
-   `docker compose down`.
-3. The user creates `gateway.env` as described under "Run it" in `README.md`. Map every FastSpring product path to a
-   template, or list it in `FASTSPRING_IGNORED_PRODUCTS`.
-4. `docker build -t netlicensing-gateway .` and `docker run --env-file gateway.env -p 8080:8080 netlicensing-gateway`,
-   behind HTTPS. One instance only.
-5. `GET /actuator/health` returns `UP`. The log says `Enabled sources: [fastspring]`.
-6. In FastSpring create the webhook as `README.md` lists it, with expansion **on**.
-7. Prove it: with `FASTSPRING_ACCEPT_TEST_EVENTS=true`, place a test order, check the log for `processed` and look at
-   the licensee in NetLicensing. Then set it back to `false` and restart.
+2. Try the sandbox first, as described under "Try it locally" in `README.md`.
+3. Choose the storage: a volume on `/data` for one container, PostgreSQL for several. Either has to be on an encrypted
+   disk and in the vendor's backups. See "Storage" in `docs/operations.md`; for Amazon ECS, `deploy/ecs/README.md`.
+4. The user creates `gateway.env` as described under "Run it" in `README.md`. Every product of the source is mapped to a
+   template or ignored.
+5. If other systems should hear about license changes, the user adds `WEBHOOK_URL` and `WEBHOOK_SECRET`. For n8n, Make
+   and Zapier, see `docs/target-format.md`: they need a small target file.
+6. Start it with the command under "Run it", behind HTTPS.
+7. `GET /actuator/health` returns `UP`. The log says `Enabled sources: [...]` and `Enabled targets: [...]` with the
+   right names, and does not warn that `/data` is not a mounted volume.
+8. In FastSpring create the webhook as `README.md` lists it, with expansion **on**.
+9. Prove it: with `FASTSPRING_ACCEPT_TEST_EVENTS=true`, place a test order. `gateway status` counts one purchase as done
+   and `gateway events` shows the event as applied. Look at the licensee in NetLicensing and, with a target, at
+   `gateway targets`. Then set it back to `false` and restart.
+10. Agree on who looks at `gateway status`, or set an alarm on `ERROR` in the log: the source no longer reports problems.
+
+To upgrade from 3.0, follow "Upgrading from 3.0" in `docs/operations.md` first.

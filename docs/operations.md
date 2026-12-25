@@ -1,9 +1,14 @@
 # Operating the Gateway
 
-A source system gets a success as soon as its event is saved, so what goes wrong later shows up here: as an `ERROR` in
-the log, as an `attention.needed` change for your [targets](target-format.md), and in the commands below.
+How to see what the Gateway does, keep its data and upgrade it.
 
-They ask the running Gateway, so run them inside its container:
+## Commands
+
+A source gets a success as soon as its event is saved, so what goes wrong later shows up here: as an `ERROR` in the
+log and in the commands below. Once an hour the log repeats how many problems are open, which suits an alarm. Your
+[targets](target-format.md#changes) hear about some of them, as `attention.needed`.
+
+The commands ask the running Gateway, so run them inside its container:
 
 ```bash
 docker exec <container> gateway status
@@ -28,8 +33,8 @@ docker exec <container> gateway status
 
 - An `<id>` is an event id, or `<change id>/<target>` for a delivery. An event id stands for all events that have it. If
   sources share an id or number, `<source>/<id>` names one of them.
-- Lists show the newest 100 entries. A value that may be an e-mail address is shown as `***`; type the real one to look
-  it up. Event content is never shown.
+- Lists show the newest 100 entries. A value that may be an e-mail address is shown as `***`; to look it up, type the
+  real one, which you find in the source system. Event content is never shown.
 - A failed purchase is one whose last sync with NetLicensing failed. It is tried again by itself, at least once an hour.
 - `retry` hands the work to the Gateway; look at `status` a little later. A changed setting needs a restart instead,
   which also retries all failed events. A delivery that is sent again may arrive after later changes of the same
@@ -61,11 +66,48 @@ What was bought and which licenses exist is kept in one of two places:
   gone with the container.
 - **PostgreSQL**, for any number of containers: `GATEWAY_DATABASE_URL` (`jdbc:postgresql://host/database`),
   `GATEWAY_DATABASE_USER` and `GATEWAY_DATABASE_PASSWORD`. `/data` is not used then. A URL that holds a login
-  (`user:password@`, `user=`, `password=`) is refused, as it would show up in the log.
+  (`user:password@`, `user=`, `password=`) is refused, as it would show up in the log. Write an `@` elsewhere in it as
+  `%40`.
 
-The content of events is deleted `GATEWAY_EVENT_RETENTION` days after they were applied: 30 by default, at least 1.
+The Gateway creates and upgrades its tables at the start. With the volume, the log then holds a warning that H2 is newer
+than the version Flyway has been verified with. It is harmless.
+
+**Several containers.** All of them receive events, one of them works on them. If that one stops, another takes over
+within seconds; if it crashes, after 60 seconds or twice `NETLICENSING_TIMEOUT`, whichever is longer. The clocks of the
+containers have to agree to within a few seconds.
+
+**Backup.** Back up PostgreSQL as you do elsewhere. For a volume, stop the Gateway and copy `/data`:
+
+```bash
+docker stop gateway
+docker run --rm -v gateway-data:/data:ro -v "$PWD:/backup" alpine tar czf /backup/gateway-data.tgz -C /data .
+docker start gateway
+```
+
+**Another NetLicensing account.** The Gateway does not move licenses. If you point a source to another account, a later
+refund does not find the licenses there: the log says `outcome=missing`, and the license in the old account stays
+active.
+
+**Without a container.** `/data` usually does not exist there, so set `GATEWAY_DATA_DIR` to a directory that the Gateway
+can write to.
+
+## Buyer data
+
+| What | Kept |
+|---|---|
+| Content of an applied event | `GATEWAY_EVENT_RETENTION` days after it was applied: 30 by default, at least 1 |
+| Content of a failed event | Until it is applied; if you dismiss it, until that many days after it arrived |
+| Content of an event that is ignored | Not stored |
+| E-mail address of a customer | Until the licensee exists in NetLicensing |
+| Delivered changes | As long as the content of applied events |
+| Ids of events, customers, purchases and licenses, and the customer's ids in other systems | For good, because they prevent duplicates |
+
+The Gateway does not encrypt the database, so keep it and its backups on encrypted disks.
 
 ## Values of settings
+
+Settings and files are read at the start, so restart the Gateway after a change. Docker reads `--env-file` only when it
+creates a container: after a change there, remove the container and run it again. The volume keeps the data.
 
 The value of an environment variable is taken as it is: `${`, `#{` and backslashes have no special meaning, so a
 password can hold any character. A blank one means the default. The same is true for the files below.
@@ -78,7 +120,8 @@ A file in `/run/secrets` that is named like an environment variable sets it, for
 - An environment variable wins over a file, also a blank one.
 - One newline at the end is not part of the value.
 - User 10001 must be able to read the file, otherwise the Gateway does not start.
-- The log names the files that are used, never what is in them.
+- The log names the files that are used, and those that are ignored because their names are not in capitals. It never
+  shows what is in them.
 - `GATEWAY_OPS_SOCKET` has to be a variable, as the commands do not look for files.
 
 In Kubernetes, mount a secret whose keys are named like the variables. The token of the service account has to be off:
@@ -107,3 +150,31 @@ is safely done again after the next start. To let it finish, start the container
 The Gateway writes to `/data` and `/tmp` only, so it runs with `--read-only --tmpfs /tmp`.
 
 An example for Amazon ECS is in [deploy/ecs](../deploy/ecs/README.md).
+
+## Upgrading from 3.0
+
+3.0 kept no records, 3.1 does. License numbers stay the same.
+
+1. **Storage.** Mount a volume on `/data` or set up PostgreSQL, see [Storage](#storage), and include it in your backups.
+2. **Your own mapping files.** The Gateway refuses to start with `licensee.read`; use
+   [`claim`](mapping-format.md#one-license-per-billing-period) instead. `ack` has no effect any more and can be removed.
+3. **Ids of refunds.** The `example` of 3.0 used the order number as `events.id`. If your file does the same, several
+   partial refunds of one order share an id, and only the first one counts. Give each refund an id of its own.
+4. **Monitoring.** In 3.0 the source got an error when a product was not mapped. Now it gets a success, so watch
+   `gateway status`, the hourly `ERROR` in the log, or a target that receives `attention.needed`.
+
+The history starts empty. When a refund arrives for a purchase the Gateway does not know, it looks for the licenses in
+NetLicensing once and takes them over, including what was refunded before. This has limits:
+
+- **A subscription changed in the middle of a period.** The Gateway does not know which periods 3.0 has licensed. If
+  FastSpring charges for such a change right after the upgrade, that charge can get licenses it should not have.
+  Compare such customers in NetLicensing.
+- **`owner of the license is not certain`.** The Gateway found licenses but cannot tell whether they belong to this
+  purchase, so it leaves them alone. That happens if both `A` and `A-1` exist, or if several sources use the same
+  NetLicensing address and the license was not made from the template that this source has for the product. Look at the
+  licenses in NetLicensing, deactivate by hand what was refunded, and `dismiss` the purchase number.
+- **Two systems that cannot be told apart.** If two sources use the same NetLicensing address, sell the same product and
+  use the same order numbers, a refund in one can deactivate a license of the other.
+- **Mappings without `quantity`.** A refund of order `A` can take the license of an order `A-1` if `A` never had one.
+- **Gaps in the numbering.** The Gateway looks for `A-1`, `A-2` and so on, and stops at the first number that is
+  missing, as 3.0 did. Licenses after a gap stay active.

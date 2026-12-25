@@ -2,12 +2,17 @@ package com.labs64.netlicensing.gateway;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.PrintStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.TreeSet;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -18,6 +23,7 @@ import org.springframework.core.env.StandardEnvironment;
 import org.springframework.core.env.SystemEnvironmentPropertySource;
 
 import com.labs64.netlicensing.gateway.config.GatewayProperties;
+import com.labs64.netlicensing.gateway.ops.Commands;
 
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
@@ -29,7 +35,18 @@ class DocsConsistencyTest {
             "docs/mapping-format.md", "docs/target-format.md", "docs/operations.md",
             "deploy/ecs/README.md",
             ".claude/skills/gateway-add-source/SKILL.md",
-            ".claude/skills/gateway-setup/SKILL.md", ".claude/skills/gateway-troubleshoot/SKILL.md");
+            ".claude/skills/gateway-setup/SKILL.md", ".claude/skills/gateway-troubleshoot/SKILL.md",
+            ".github/ISSUE_TEMPLATE/new-integration.md");
+
+    /** Where a vendor looks for a setting. */
+    private static final List<String> SETTINGS = List.of("README.md", "docs/operations.md", "docs/mapping-format.md",
+            "docs/target-format.md");
+
+    /** In "gateway gateway status" the first one is the container. */
+    private static final Pattern COMMAND = Pattern.compile("\\bgateway (?!gateway )([a-z]+)");
+
+    /** A block, or a part of a line, that is set as code. */
+    private static final Pattern CODE = Pattern.compile("(?s)```.*?```|`[^`]+`");
 
     private static final Pattern REPO_PATH = Pattern.compile(
             "(?<![\\w/.-])((?:src|local|deploy|docker|samples|schema|docs|\\.claude|\\.github)/[\\w./-]*[\\w-])");
@@ -71,6 +88,42 @@ class DocsConsistencyTest {
             }
         }
         assertThat(unknown).isEmpty();
+    }
+
+    @Test
+    void everySettingIsDocumented() throws IOException {
+        final StringBuilder docs = new StringBuilder();
+        for (final String doc : SETTINGS) {
+            docs.append(read(doc));
+        }
+        final List<String> missing = Pattern.compile("\\$\\{([A-Z_]+):").matcher(read("src/main/resources/application.yml"))
+                .results().map(variable -> variable.group(1)).filter(name -> !docs.toString().contains("`" + name + "`"))
+                .toList();
+        assertThat(missing).isEmpty();
+    }
+
+    @Test
+    void documentedCommandsExistAndAllAreDocumented() throws IOException {
+        final Set<String> commands = commands();
+        final List<String> unknown = new ArrayList<>();
+        for (final String doc : DOCS) {
+            CODE.matcher(read(doc)).results().flatMap(code -> COMMAND.matcher(code.group()).results())
+                    .map(command -> command.group(1)).filter(name -> !commands.contains(name))
+                    .forEach(name -> unknown.add(doc + ": " + name));
+        }
+        assertThat(unknown).isEmpty();
+        assertThat(commands).contains("status", "check").allSatisfy(
+                name -> assertThat(read("docs/operations.md")).containsPattern("`(gateway )?" + name + "[ `]"));
+    }
+
+    /** Those the Gateway lists itself, and the one that needs no Gateway. */
+    private static Set<String> commands() {
+        final ByteArrayOutputStream usage = new ByteArrayOutputStream();
+        new Commands(null, null, null).run(List.of(), new PrintStream(usage, true, StandardCharsets.UTF_8));
+        final Set<String> names = new TreeSet<>(Set.of("check"));
+        usage.toString(StandardCharsets.UTF_8).lines().filter(line -> line.matches("[a-z].*"))
+                .forEach(line -> names.add(line.split(" ")[0]));
+        return names;
     }
 
     /** It cannot be deployed here, so at least it is JSON, has settings that exist and names nothing real. */
