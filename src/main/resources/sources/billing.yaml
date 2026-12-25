@@ -35,9 +35,11 @@ on:
 
   # A charge that created no license, one in the middle of a period, can be refunded too: nothing is reported.
   charge.refunded:
-    # the listed items
-    - forEach: 'has(event.charge.items) ? event.charge.items : []'
+    # The listed items. Reading the first one fails the event if the list is empty, also when it held only nulls:
+    # that is a mistake of the sender, and must not count as "none listed" below.
+    - forEach: event.charge.items
       as: item
+      when: has(event.charge.items) && event.charge.items[0] != null
       do:
         - license.deactivate:
             number: event.charge.id + "-" + item.product
@@ -48,7 +50,7 @@ on:
     # none listed: every unit of every mapped product of the charge
     - forEach: config.productIds
       as: p
-      when: '!has(event.charge.items) || size(event.charge.items) == 0'
+      when: '!has(event.charge.items)'
       do:
         - license.deactivate:
             number: event.charge.id + "-" + p

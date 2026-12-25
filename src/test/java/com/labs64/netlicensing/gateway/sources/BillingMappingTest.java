@@ -59,6 +59,18 @@ class BillingMappingTest {
     }
 
     @Test
+    void aRefundWithoutItemsOfAChargeWithoutLicensesReportsNothing() {
+        billing.send(sample("charge-paid"));
+        billing.send(charge("ch-2", "2026-12"));
+
+        billing.send(sample("charge-refunded").replace("ch-1", "ch-2")
+                .replaceAll(",\\s*\"items\": \\[[^]]*\\]", ""));
+
+        assertThat(billing.nlic.activeLicenses()).hasSize(2);
+        assertThat(billing.problems()).isEmpty();
+    }
+
+    @Test
     void theSameChargeAgainCreatesNothingMore() {
         billing.send(sample("charge-paid"));
         billing.send(sample("charge-paid").replace("evt-1", "evt-9"));
@@ -107,14 +119,29 @@ class BillingMappingTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = { "", ", \"items\": null", ", \"items\": []" })
+    @ValueSource(strings = { "", ", \"items\": null" })
     void aRefundWithoutItemsRevokesTheWholeCharge(final String items) {
         billing.send(sample("charge-paid"));
 
         billing.send(sample("charge-refunded").replaceAll(",\\s*\"items\": \\[[^]]*\\]", items));
 
         assertThat(billing.nlic.activeLicenses()).isEmpty();
+        assertThat(billing.revokedProducts()).isNotEmpty();
         assertThat(billing.problems()).isEmpty();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = { "[]", "[null]", "[null, null]" })
+    void aRefundWithAnEmptyListOfItemsFailsAndRevokesNothing(final String items) {
+        billing.send(sample("charge-paid"));
+        final String refund = sample("charge-refunded").replaceAll("\"items\": \\[[^]]*\\]", "\"items\": " + items);
+        assertThat(refund).contains("\"items\": " + items);
+
+        assertThatThrownBy(() -> billing.send(refund)).isInstanceOf(EventFailedException.class)
+                .hasMessageContaining("billing.yaml:");
+
+        assertThat(billing.revokedProducts()).isEmpty();
+        assertThat(billing.nlic.activeLicenses()).hasSize(2);
     }
 
     @ParameterizedTest

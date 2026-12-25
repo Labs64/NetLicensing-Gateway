@@ -26,9 +26,11 @@ on:
             quantity: item.quantity
 
   order.refunded:
-    # the listed items
-    - forEach: 'has(event.order.items) ? event.order.items : []'
+    # The listed items. Reading the first one fails the event if the list is empty, also when it held only nulls:
+    # that is a mistake of the sender, and must not count as "none listed" below.
+    - forEach: event.order.items
       as: item
+      when: has(event.order.items) && event.order.items[0] != null
       do:
         - license.deactivate:
             number: event.order.id + "-" + item.product
@@ -39,7 +41,7 @@ on:
     - forEach: config.productIds
       as: p
       requireMatch: true
-      when: '!has(event.order.items) || size(event.order.items) == 0'
+      when: '!has(event.order.items)'
       do:
         - license.deactivate:
             number: event.order.id + "-" + p

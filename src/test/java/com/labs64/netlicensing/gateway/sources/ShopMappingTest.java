@@ -54,7 +54,7 @@ class ShopMappingTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = { "", ", \"items\": null", ", \"items\": []" })
+    @ValueSource(strings = { "", ", \"items\": null" })
     void aRefundWithoutItemsRevokesTheWholeOrder(final String items) {
         shop.send(sample("order-paid").replace("\"quantity\": 3 }",
                 "\"quantity\": 3 }, { \"product\": \"pro-monthly\", \"quantity\": 1 }"));
@@ -62,7 +62,22 @@ class ShopMappingTest {
         shop.send(wholeRefund().replace("\"ord-1\"", "\"ord-1\"" + items));
 
         assertThat(shop.nlic.activeLicenses()).isEmpty();
+        assertThat(shop.revokedProducts()).isNotEmpty();
         assertThat(shop.problems()).isEmpty();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = { "[]", "[null]", "[null, null]" })
+    void aRefundWithAnEmptyListOfItemsFailsAndRevokesNothing(final String items) {
+        shop.send(sample("order-paid"));
+        final String refund = sample("order-refunded").replaceAll("\"items\": \\[[^]]*\\]", "\"items\": " + items);
+        assertThat(refund).contains("\"items\": " + items);
+
+        assertThatThrownBy(() -> shop.send(refund)).isInstanceOf(EventFailedException.class)
+                .hasMessageContaining("shop.yaml:");
+
+        assertThat(shop.revokedProducts()).isEmpty();
+        assertThat(shop.nlic.activeLicenses()).hasSize(3);
     }
 
     @Test

@@ -120,7 +120,7 @@ For another verification or format, copy the mapping and change its `source`.
 | Source | `type` | Besides `id` and `type` | Effect |
 |---|---|---|---|
 | `shop` | `order.paid` | `customer`, `order` with `items` | Licenses `<order id>-<product>-<n>` for each item |
-| `shop` | `order.refunded` | `order.id`, `refund.id`, optional `order.items` | Take back the listed quantities, or the whole order if no items are listed |
+| `shop` | `order.refunded` | `order.id`, `refund.id`, optional `order.items` | Take back the listed quantities, or the whole order if there is no `items` |
 | `billing` | `charge.paid` | `customer`, `charge` with `items`, optional `subscription` | Licenses `<charge id>-<product>-<n>`, once per subscription period |
 | `billing` | `charge.refunded` | `charge.id`, `refund.id`, optional `charge.items` | As for the shop |
 | `billing` | `chargeback.created` | `charge.id` | Take back the whole charge |
@@ -130,6 +130,8 @@ For another verification or format, copy the mapping and change its `source`.
 - `subscription.period` is any text that is the same for all charges of one period, and differs for the next. A charge
   without `subscription`, or without its `period`, is a one-time purchase.
 - A second charge in a period creates no license. Its refund changes nothing and is not reported.
+- A refund takes back the whole order or charge only if `items` is missing or `null`. An empty list, or one that holds
+  only `null`, fails the event and takes nothing back.
 - `refund.id` makes a repeated refund harmless.
 - `id` identifies the event, together with `type`. Send the same one when you send an event again.
 - Order and charge ids must not be made up of another id plus `-` and a product: order `o` with product `a-1` and order
