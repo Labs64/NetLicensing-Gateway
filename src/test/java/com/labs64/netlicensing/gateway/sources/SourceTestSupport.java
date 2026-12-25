@@ -35,6 +35,10 @@ final class SourceTestSupport {
                 .forEach(gateway::apply);
     }
 
+    List<String> revokedProducts() {
+        return gateway.jdbc.sql("SELECT product FROM revocation").query(String.class).list();
+    }
+
     List<String> problems() {
         return gateway.problems();
     }

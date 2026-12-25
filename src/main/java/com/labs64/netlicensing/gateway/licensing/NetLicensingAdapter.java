@@ -79,7 +79,8 @@ public class NetLicensingAdapter implements Licensing {
             final License license = LicenseService.get(context(account), segment(number));
             return new LicenseState(Boolean.TRUE.equals(license.getActive()),
                     license.getLicenseProperties().get(DEACTIVATED_BY),
-                    license.getLicensee() == null ? null : license.getLicensee().getNumber());
+                    license.getLicensee() == null ? null : license.getLicensee().getNumber(),
+                    license.getLicenseTemplate() == null ? null : license.getLicenseTemplate().getNumber());
         });
     }
 

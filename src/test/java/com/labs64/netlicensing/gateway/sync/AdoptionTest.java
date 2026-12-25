@@ -19,6 +19,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
@@ -44,6 +45,11 @@ abstract class AdoptionTest {
     private static final Instant NOW = Instant.parse("2026-12-25T10:00:00Z");
     private static final String GRANT = "o1-a";
     private static final String ANOTHER_LICENSEE = "license belongs to another licensee";
+
+    /** Another key can be one of the same vendor. */
+    private static final GatewayProperties.Source OTHER = source("secret", "a=E0", "other key", "http://nlic/");
+    private static final Map<String, GatewayProperties.Source> SHARED =
+            Map.of("s", source("secret", "a=E0,b=E1", null, null), "t", OTHER);
 
     private final InMemoryLicensing nlic = new InMemoryLicensing();
     private JdbcClient jdbc;
@@ -134,14 +140,20 @@ abstract class AdoptionTest {
         assertThat(problems()).isEmpty();
     }
 
-    @Test
-    void licensesWithASuffixComeFirst() {
+    /** Without quantities, both are orders of their own. */
+    @ParameterizedTest
+    @CsvSource({ "true, true", "true, false", "false, true" })
+    void aNumberFoundWithAndWithoutASuffixIsNotTaken(final boolean active, final boolean suffixedActive) {
         existing("c1", GRANT, "o1-a-1");
+        nlic.licenses.get(GRANT).active = active;
+        nlic.licenses.get("o1-a-1").active = suffixedActive;
+        final var before = nlic.activeLicenses();
 
         refund("r1", null);
         syncAll(NOW);
 
-        assertThat(nlic.activeLicenses()).containsExactly(GRANT);
+        assertThat(nlic.activeLicenses()).isEqualTo(before);
+        assertNotAdopted();
     }
 
     @Test
@@ -175,14 +187,15 @@ abstract class AdoptionTest {
             @Override
             public Optional<LicenseState> findLicense(final Account account, final String number) {
                 lookups.incrementAndGet();
-                return Optional.of(new LicenseState(false, "r0", "c1"));
+                return GRANT.equals(number) ? Optional.empty()
+                        : Optional.of(new LicenseState(false, "r0", "c1", "E0"));
             }
         });
 
         refund("r1", null);
         assertThat(sync.adoptNext(NOW)).isTrue();
 
-        assertThat(lookups).hasValue(1000);
+        assertThat(lookups).as("and the number itself").hasValue(1001);
         assertThat(units()).hasSize(1000);
     }
 
@@ -237,6 +250,7 @@ abstract class AdoptionTest {
     @ParameterizedTest
     @CsvSource({ "o1-a, 1, true", "o1-a, 1, false", "o1-a-1, 1, false" })
     void aLicenseOfAnotherSourceIsNotTaken(final String number, final int bought, final boolean suffixed) {
+        sync = syncWith(nlic, SHARED);
         nlic.licensees.put("c1", new HashMap<>());
         ledger.grant(new GrantRequest("t", number, "c1", "a", "E1", Map.of(), bought, suffixed));
         syncAll(NOW);
@@ -255,6 +269,7 @@ abstract class AdoptionTest {
 
     @Test
     void onlyTheNumbersOfTheOtherGrantAreItsOwn() {
+        sync = syncWith(nlic, SHARED);
         existing("c1", "o1-a-1", "o1-a-2");
         ledger.grant(new GrantRequest("t", "o1-a-3", "c1", "a", "E1", Map.of(), 1, false));
         // has o1-a-1-1 to o1-a-1-5
@@ -269,7 +284,7 @@ abstract class AdoptionTest {
     }
 
     @Test
-    void aSourceWithAnotherAccountCanHaveTheSameNumbers() {
+    void aSourceWithAnotherServerCanHaveTheSameNumbers() {
         existing("c1", "o1-a-1");
         ledger.grant(new GrantRequest("elsewhere", GRANT, "c1", "a", "E1", Map.of(), 1, true));
 
@@ -288,6 +303,92 @@ abstract class AdoptionTest {
         syncAll(NOW);
 
         assertThat(nlic.activeLicenses()).containsExactly("o1-a-1");
+    }
+
+    // licenses that may be of another source, which the ledger does not know either
+
+    @Test
+    void withTwoSourcesTheTemplateShowsWhoseLicensesTheyAre() {
+        sync = syncWith(nlic, SHARED);
+        existing("c1", "o1-a-1", "o1-a-2");
+
+        refund("r1", 1);
+        syncAll(NOW);
+
+        assertThat(nlic.activeLicenses()).containsExactly("o1-a-1");
+        assertThat(problems()).isEmpty();
+    }
+
+    @Test
+    void withTwoSourcesOneLicenseOfAnotherTemplateIsEnoughToLeaveAll() {
+        sync = syncWith(nlic, SHARED);
+        existing("c1", "o1-a-1");
+        nlic.createLicense(null, "c1", "E9", "o1-a-2", Map.of());
+
+        refund("r1", null);
+        syncAll(NOW);
+
+        assertThat(nlic.activeLicenses()).containsExactly("o1-a-1", "o1-a-2");
+        assertNotAdopted();
+    }
+
+    @ParameterizedTest
+    @NullSource
+    @ValueSource(strings = "unmapped")
+    void withTwoSourcesTheProductMustBeKnown(final String product) {
+        sync = syncWith(nlic, SHARED);
+        existing("c1", "o1-a-1");
+
+        ledger.revoke(new RevocationRequest("s", GRANT, product, "r1", null, Report.ALWAYS, null, null));
+        syncAll(NOW);
+
+        assertThat(nlic.activeLicenses()).containsExactly("o1-a-1");
+        assertNotAdopted();
+    }
+
+    @Test
+    void withTwoSourcesRevocationsMustNotNameDifferentProducts() {
+        sync = syncWith(nlic, SHARED);
+        existing("c1", "o1-a-1");
+
+        refund("r1", null);
+        ledger.revoke(new RevocationRequest("s", GRANT, "b", "r2", null, Report.ALWAYS, null, null));
+        syncAll(NOW);
+
+        assertThat(nlic.activeLicenses()).containsExactly("o1-a-1");
+        assertNotAdopted();
+    }
+
+    /** As for a source written in Java. */
+    @Test
+    void withTwoSourcesOneWithoutAProductMapTakesNothing() {
+        sync = syncWith(nlic, Map.of("s", source("secret", "", null, null), "t", OTHER));
+        existing("c1", "o1-a-1");
+
+        refund("r1", null);
+        syncAll(NOW);
+
+        assertThat(nlic.activeLicenses()).containsExactly("o1-a-1");
+        assertNotAdopted();
+    }
+
+    @Test
+    void aSourceThatIsNotEnabledDoesNotCount() {
+        sync = syncWith(nlic, Map.of("s", source("secret", "", null, null), "t", source("", "a=E0", null, null)));
+        existing("c1", "o1-a-1");
+
+        refund("r1", null);
+        syncAll(NOW);
+
+        assertThat(nlic.activeLicenses()).isEmpty();
+        assertThat(problems()).isEmpty();
+    }
+
+    private void assertNotAdopted() {
+        assertThat(count("license_grant")).isZero();
+        assertThat(changes()).extracting(change -> change.get("type")).containsExactly("attention.needed");
+        assertThat(problems()).containsExactly("o1-a: owner of the license is not certain");
+        assertThat(sync.adoptNext(NOW.plusSeconds(86_400))).as("looked up once").isFalse();
     }
 
     @Test
@@ -500,14 +601,20 @@ abstract class AdoptionTest {
         ledger.grant(new GrantRequest("s", GRANT, customer, "a", "E1", Map.of(), bought, true));
     }
 
-    private static GatewayProperties.Source source(final String apiKey) {
-        return new GatewayProperties.Source("secret", "P1", "", List.of(), false, apiKey, null);
+    private static GatewayProperties.Source source(final String secret, final String products, final String apiKey,
+            final String baseUrl) {
+        return new GatewayProperties.Source(secret, "P1", products, List.of(), false, apiKey, baseUrl);
     }
 
     private GrantSync syncWith(final InMemoryLicensing licensing) {
-        return new GrantSync(ledger, licensing,
-                new Accounts(new GatewayProperties(new GatewayProperties.Netlicensing("http://nlic", "key"), null,
-                        Map.of("s", source(null), "t", source(null), "elsewhere", source("other key")))));
+        return syncWith(licensing, Map.of("s", source("secret", "", null, null),
+                "elsewhere", source("secret", "", null, "http://elsewhere")));
+    }
+
+    private GrantSync syncWith(final InMemoryLicensing licensing,
+            final Map<String, GatewayProperties.Source> sources) {
+        return new GrantSync(ledger, licensing, new Accounts(new GatewayProperties(
+                new GatewayProperties.Netlicensing("http://nlic", "key"), null, sources)));
     }
 
     /** As the worker does. */

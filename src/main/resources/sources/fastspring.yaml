@@ -82,6 +82,7 @@ on:
       do:
         - license.deactivate:
             number: event.data.order + "-" + p
+            product: p
             units: all
             reason: event.data.order
             onMissing: skip

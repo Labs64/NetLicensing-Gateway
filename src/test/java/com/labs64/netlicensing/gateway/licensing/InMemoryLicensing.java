@@ -78,7 +78,7 @@ public class InMemoryLicensing implements Licensing {
     @Override
     public Optional<LicenseState> findLicense(final Account account, final String number) {
         return call(() -> Optional.ofNullable(licenses.get(number))
-                .map(l -> new LicenseState(l.active, l.deactivatedBy, l.licensee)));
+                .map(l -> new LicenseState(l.active, l.deactivatedBy, l.licensee, l.template)));
     }
 
     @Override

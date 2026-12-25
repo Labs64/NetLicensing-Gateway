@@ -392,15 +392,19 @@ public class Ledger implements LedgerWriter {
     /** What to look up next for revocations without a purchase; in the same order as grants. */
     public Optional<Lookup> nextLookup(final Instant now) {
         return jdbc.sql("""
-                SELECT r.source, r.grant_number, (SELECT MAX(o.attempts) FROM revocation o
-                    WHERE o.source = r.source AND o.grant_number = r.grant_number)
+                SELECT r.source, r.grant_number,
+                    (SELECT CASE WHEN MIN(o.product) = MAX(o.product) THEN MIN(o.product) END FROM revocation o
+                        WHERE o.source = r.source AND o.grant_number = r.grant_number),
+                    (SELECT MAX(o.attempts) FROM revocation o
+                        WHERE o.source = r.source AND o.grant_number = r.grant_number)
                 FROM revocation r
                 WHERE NOT r.looked_up AND (r.next_attempt_at IS NULL OR r.next_attempt_at <= ?)
                     AND NOT EXISTS (SELECT 1 FROM license_grant g
                         WHERE g.source = r.source AND g.number = r.grant_number)
                 ORDER BY r.next_attempt_at NULLS FIRST, r.id LIMIT 1
                 """).param(utc(now))
-                .query((row, index) -> new Lookup(row.getString(1), row.getString(2), row.getInt(3))).optional();
+                .query((row, index) -> new Lookup(row.getString(1), row.getString(2), row.getString(3),
+                        row.getInt(4))).optional();
     }
 
     /** The sources of grants that this license number belongs to, whether or not the license was created yet. */

@@ -24,6 +24,7 @@ class Adoption {
 
     private static final Logger LOG = LoggerFactory.getLogger(Adoption.class);
     private static final int MAX_UNITS = 1000;
+    private static final String NOT_CERTAIN = "owner of the license is not certain";
 
     private final Ledger ledger;
     private final Supplier<Licensing> licensing;
@@ -39,30 +40,34 @@ class Adoption {
     /** Nothing is recorded before the lookup is complete. */
     void lookUp(final Account account, final Lookup lookup) {
         final String number = lookup.number();
-        final List<LicenseState> licenses = new ArrayList<>();
-        Optional<LicenseState> next = find(account, number + "-1");
+        Optional<LicenseState> next = find(account, lookup, number + "-1");
         final boolean suffixed = next.isPresent();
+        final Optional<LicenseState> single = find(account, lookup, number);
+        if (suffixed && single.isPresent()) {
+            // without quantities, both are orders of their own
+            leave(lookup, NOT_CERTAIN);
+            return;
+        }
+        final List<LicenseState> licenses = new ArrayList<>(single.stream().toList());
         while (next.isPresent()) {
             licenses.add(next.get());
-            next = licenses.size() < MAX_UNITS ? find(account, number + "-" + (licenses.size() + 1))
+            next = licenses.size() < MAX_UNITS ? find(account, lookup, number + "-" + (licenses.size() + 1))
                     : Optional.empty();
-        }
-        if (!suffixed) {
-            find(account, number).ifPresent(licenses::add);
         }
         record(lookup, suffixed, licenses);
     }
 
     private void record(final Lookup lookup, final boolean suffixed, final List<LicenseState> licenses) {
-        final String key = GrantSync.problemKey(lookup.source(), lookup.number());
-        // problems first, as nobody would do it once the lookup is recorded
         if (licenses.stream().map(LicenseState::licensee).distinct().count() > 1) {
-            ledger.report(new Problem(key, "sync", lookup.source(), lookup.number(),
-                    "licenses belong to different licensees"), true);
-            ledger.lookedUp(lookup);
+            leave(lookup, "licenses belong to different licensees");
             return;
         }
-        ledger.resolve(key);
+        if (!licenses.isEmpty() && !isOwner(lookup, licenses)) {
+            leave(lookup, NOT_CERTAIN);
+            return;
+        }
+        // first, as nobody would do it once the lookup is recorded
+        ledger.resolve(GrantSync.problemKey(lookup.source(), lookup.number()));
         if (licenses.isEmpty()) {
             ledger.lookedUp(lookup);
         } else if (ledger.adopt(lookup, licenses.getFirst().licensee(), suffixed, licenses.stream()
@@ -72,18 +77,28 @@ class Adoption {
         }
     }
 
-    /** Two systems can use the same order numbers: a license of another grant counts as not found. */
-    private Optional<LicenseState> find(final Account account, final String license) {
-        return licensing.get().findLicense(account, license).filter(found -> ledger.sourcesWithLicense(license)
-                .stream().noneMatch(source -> mayUse(account, source)));
+    /** Takes nothing over; an operator has to decide. */
+    private void leave(final Lookup lookup, final String reason) {
+        // first, as nobody would do it once the lookup is recorded
+        ledger.report(new Problem(GrantSync.problemKey(lookup.source(), lookup.number()), "sync", lookup.source(),
+                lookup.number(), reason), true);
+        ledger.lookedUp(lookup);
     }
 
-    private boolean mayUse(final Account account, final String source) {
-        try {
-            return accounts.of(source).equals(account);
-        } catch (final IllegalStateException e) {
-            // no longer configured, so nobody knows which account it had
+    /** Two systems can use the same order numbers. Then only the template can tell whose licenses these are. */
+    private boolean isOwner(final Lookup lookup, final List<LicenseState> licenses) {
+        if (accounts.isAlone(lookup.source())) {
             return true;
         }
+        final Optional<String> template = lookup.product() == null ? Optional.empty()
+                : accounts.template(lookup.source(), lookup.product());
+        return template.isPresent()
+                && licenses.stream().allMatch(license -> template.get().equals(license.template()));
+    }
+
+    /** A license that belongs to another grant counts as not found. */
+    private Optional<LicenseState> find(final Account account, final Lookup lookup, final String license) {
+        return licensing.get().findLicense(account, license).filter(found -> ledger.sourcesWithLicense(license)
+                .stream().noneMatch(source -> accounts.mayShareLicenses(lookup.source(), source)));
     }
 }

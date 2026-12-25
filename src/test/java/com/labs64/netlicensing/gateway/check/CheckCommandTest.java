@@ -7,12 +7,20 @@ import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Instant;
+import java.util.Map;
+
+import javax.sql.DataSource;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
+
+import com.labs64.netlicensing.gateway.Databases;
+import com.labs64.netlicensing.gateway.ledger.GrantRequest;
+import com.labs64.netlicensing.gateway.ledger.Ledger;
 
 @ExtendWith(OutputCaptureExtension.class)
 class CheckCommandTest {
@@ -119,6 +127,32 @@ class CheckCommandTest {
 
         assertThat(check("check", mapping.toString(), sample.toString())).isEqualTo(1);
         assertThat(output()).contains("Failed: o-1: license belongs to another licensee");
+    }
+
+    @Test
+    void aLargePurchaseIsShownInFull(@TempDir final Path directory) throws Exception {
+        final Path sample = directory.resolve("large.txt");
+        Files.writeString(sample, Files.readString(Path.of("samples/example/purchase.txt")).strip()
+                .replace("quantity=2", "quantity=60"));
+
+        assertThat(CheckCommand.run(new String[] { "check", EXAMPLE, sample.toString() },
+                new PrintStream(bytes, true, StandardCharsets.UTF_8),
+                Instant.parse("2026-12-25T10:00:00.123456789Z"))).isZero();
+
+        assertThat(output().lines().filter(line -> line.contains("create license "))).hasSize(60);
+    }
+
+    @Test
+    void aGrantThatIsStillDueIsAFailure() {
+        final DataSource database = Databases.h2();
+        final Ledger ledger = new Ledger(database);
+        ledger.grant(new GrantRequest("s", "o1-a", "c1", "a", "E1", Map.of(), 1, true));
+
+        assertThat(CheckCommand.failures(database)).containsExactly("o1-a: not finished");
+
+        final Instant now = Instant.now();
+        ledger.syncFailed(ledger.dueGrants(now, 1).getFirst(), "Timeout", now);
+        assertThat(CheckCommand.failures(database)).containsExactly("o1-a: Timeout");
     }
 
     @Test

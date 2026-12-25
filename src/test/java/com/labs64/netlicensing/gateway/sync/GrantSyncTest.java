@@ -808,6 +808,18 @@ abstract class GrantSyncTest {
     }
 
     @Test
+    void theRestOfALargeGrantIsDueAtOnceHoweverExactTheTimeIs() {
+        final Instant exact = Instant.parse("2026-12-25T10:00:00.123456789Z");
+        customer(null, Map.of());
+        buy(GRANT, 60);
+
+        syncAll(exact);
+
+        assertThat(nlic.activeLicenses()).hasSize(60);
+        assertThat(grantRow(GRANT)).containsEntry("dirty", false);
+    }
+
+    @Test
     void aGrantOf25LicensesIsDoneAtOnce() {
         customer(null, Map.of());
         buy(GRANT, 25);

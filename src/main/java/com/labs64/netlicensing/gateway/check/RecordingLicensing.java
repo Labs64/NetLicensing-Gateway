@@ -29,7 +29,7 @@ class RecordingLicensing implements Licensing {
     /** An existing license counts as belonging to the licensee that a purchase names. */
     void owned(final String license, final String licensee) {
         if (existing.contains(license)) {
-            licenses.putIfAbsent(license, new LicenseState(true, null, licensee));
+            licenses.putIfAbsent(license, new LicenseState(true, null, licensee, null));
         }
     }
 
@@ -60,7 +60,7 @@ class RecordingLicensing implements Licensing {
     public Optional<LicenseState> findLicense(final Account account, final String number) {
         // as long as no purchase names the licensee of an existing one, it is not known
         return Optional.ofNullable(licenses.get(number)).or(() -> existing.contains(number)
-                ? Optional.of(new LicenseState(true, null, null))
+                ? Optional.of(new LicenseState(true, null, null, null))
                 : Optional.empty());
     }
 
@@ -74,7 +74,7 @@ class RecordingLicensing implements Licensing {
             final String templateNumber, final String number, final Map<String, String> properties) {
         out.println("  create license " + number + " template=" + templateNumber + " licensee=" + licenseeNumber
                 + (properties.isEmpty() ? "" : " " + properties));
-        return licenses.putIfAbsent(number, new LicenseState(true, null, licenseeNumber)) == null
+        return licenses.putIfAbsent(number, new LicenseState(true, null, licenseeNumber, templateNumber)) == null
                 ? CreateResult.CREATED
                 : CreateResult.EXISTS;
     }
@@ -83,6 +83,7 @@ class RecordingLicensing implements Licensing {
     public void deactivateLicense(final Account account, final String number, final String reason) {
         out.println("  deactivate license " + number);
         final LicenseState license = licenses.get(number);
-        licenses.put(number, new LicenseState(false, reason, license == null ? null : license.licensee()));
+        licenses.put(number, license == null ? new LicenseState(false, reason, null, null)
+                : new LicenseState(false, reason, license.licensee(), license.template()));
     }
 }

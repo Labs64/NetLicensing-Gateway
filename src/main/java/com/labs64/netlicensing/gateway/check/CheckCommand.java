@@ -54,6 +54,10 @@ public final class CheckCommand {
     }
 
     public static int run(final String[] args, final PrintStream out) {
+        return run(args, out, Instant.now());
+    }
+
+    static int run(final String[] args, final PrintStream out, final Instant now) {
         if (args.length < 3 || args.length % 2 == 0) {
             out.println(USAGE);
             return 1;
@@ -75,7 +79,7 @@ public final class CheckCommand {
         final Level level = log.getLevel();
         log.setLevel(Level.OFF);
         try {
-            return run(Path.of(args[1]), Path.of(args[2]), products, existing, out);
+            return run(Path.of(args[1]), Path.of(args[2]), products, existing, out, now);
         } catch (final IOException e) {
             out.println("Cannot read " + e.getMessage());
         } catch (final MappingException | IllegalArgumentException | EventFailedException e) {
@@ -87,7 +91,7 @@ public final class CheckCommand {
     }
 
     private static int run(final Path file, final Path sample, final String products, final Set<String> existing,
-            final PrintStream out) throws IOException {
+            final PrintStream out, final Instant now) throws IOException {
         final Mapping mapping = new MappingLoader().load(Files.readString(file), file.getFileName().toString());
         final EventSource source = new YamlEventSource(new SourceRuntime(mapping, "unused",
                 new Account("unused", "unused"), "PRODUCT",
@@ -103,7 +107,7 @@ public final class CheckCommand {
             out.println("event " + event.id() + " " + event.type() + (event.skip() ? " (skipped)" : ""));
             if (!event.skip()) {
                 transaction.executeWithoutResult(status -> source.apply(event, ledger));
-                sync(ledger, sync, licensing);
+                sync(ledger, sync, licensing, now);
             }
         }
         ledger.reportWaiting();
@@ -115,8 +119,8 @@ public final class CheckCommand {
         return failures.isEmpty() ? 0 : 1;
     }
 
-    private static void sync(final Ledger ledger, final GrantSync sync, final RecordingLicensing licensing) {
-        final Instant now = Instant.now();
+    private static void sync(final Ledger ledger, final GrantSync sync, final RecordingLicensing licensing,
+            final Instant now) {
         for (final Grant grant : ledger.dueGrants(now, Integer.MAX_VALUE)) {
             for (int unit = 1; unit <= grant.bought(); unit++) {
                 licensing.owned(grant.license(unit), grant.customer());
@@ -128,9 +132,10 @@ public final class CheckCommand {
     }
 
     /** What the sync would try again later. */
-    private static List<String> failures(final DataSource database) {
+    static List<String> failures(final DataSource database) {
         return JdbcClient.create(database).sql("""
-                SELECT number, last_error FROM license_grant WHERE last_error IS NOT NULL
+                SELECT number, COALESCE(last_error, 'not finished') FROM license_grant
+                WHERE dirty OR last_error IS NOT NULL
                 UNION ALL SELECT number, last_error FROM customer WHERE last_error IS NOT NULL
                 """).query((row, index) -> row.getString(1) + ": " + row.getString(2)).list();
     }

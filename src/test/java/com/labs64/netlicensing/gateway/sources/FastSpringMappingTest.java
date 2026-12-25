@@ -299,6 +299,13 @@ class FastSpringMappingTest {
     }
 
     @Test
+    void aChargebackNamesTheProductOfEachLicense() {
+        fs.send(sample("chargeback-created"));
+
+        assertThat(fs.revokedProducts()).containsExactlyInAnyOrder("cloud-storage", "pro-monthly", "addon");
+    }
+
+    @Test
     void testEventsAreSkippedByDefault() {
         fs.send(sample("order-completed").replace("\"live\": true", "\"live\": false"));
 

@@ -3,6 +3,7 @@ package com.labs64.netlicensing.gateway.support;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.time.temporal.ChronoUnit;
 
 import javax.sql.DataSource;
 
@@ -30,8 +31,11 @@ public final class Jdbc {
         return new TransactionTemplate(new DataSourceTransactionManager(dataSource));
     }
 
-    /** The drivers take no Instant. */
+    /**
+     * The drivers take no Instant. Cut to what both databases store: they would round it, and a time could then be later
+     * than the one it was taken from.
+     */
     public static OffsetDateTime utc(final Instant instant) {
-        return instant.atOffset(ZoneOffset.UTC);
+        return instant.truncatedTo(ChronoUnit.MICROS).atOffset(ZoneOffset.UTC);
     }
 }

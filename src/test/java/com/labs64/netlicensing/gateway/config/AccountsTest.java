@@ -55,4 +55,45 @@ class AccountsTest {
 
         assertThatThrownBy(() -> accounts.of("demo")).isInstanceOf(IllegalStateException.class);
     }
+
+    @Test
+    void sourcesWithTheSameUrlMayShareLicensesWhateverTheirKeys() {
+        final Accounts accounts = accounts(Map.of("a", source("s", "P1", null, null),
+                "sameUrl", source("s", "P1", "own", "http://global/"),
+                "otherUrl", source("s", "P1", null, "http://own")));
+
+        assertThat(accounts.mayShareLicenses("a", "a")).isTrue();
+        assertThat(accounts.mayShareLicenses("a", "sameUrl")).isTrue();
+        assertThat(accounts.mayShareLicenses("a", "otherUrl")).isFalse();
+        assertThat(accounts.mayShareLicenses("a", "gone")).as("nobody knows").isTrue();
+    }
+
+    @Test
+    void aSourceIsAloneIfNoOtherEnabledOneMayShareItsLicenses() {
+        final GatewayProperties.Source demo = source("s", "P1", null, null);
+
+        assertThat(accounts(demo).isAlone("demo")).isTrue();
+        assertThat(accounts(Map.of("demo", demo, "off", source(" ", "P1", null, null),
+                "elsewhere", source("s", "P1", null, "http://own"))).isAlone("demo")).isTrue();
+        assertThat(accounts(Map.of("demo", demo, "on", source("s", "P1", "own", null))).isAlone("demo")).isFalse();
+    }
+
+    @Test
+    void theTemplateOfAProductComesFromTheProductMap() {
+        final Accounts accounts = accounts(Map.of(
+                "demo", new GatewayProperties.Source("s", "P1", "a=E1", List.of(), false, null, null),
+                "java", new GatewayProperties.Source("s", "P1", null, List.of(), false, null, null),
+                "own format", new GatewayProperties.Source("s", "P1", "a", List.of(), false, null, null)));
+
+        assertThat(accounts.template("demo", "a")).contains("E1");
+        assertThat(accounts.template("demo", "b")).isEmpty();
+        assertThat(accounts.template("java", "a")).isEmpty();
+        assertThat(accounts.template("own format", "a")).isEmpty();
+        assertThat(accounts.template("gone", "a")).isEmpty();
+    }
+
+    private static Accounts accounts(final Map<String, GatewayProperties.Source> sources) {
+        return new Accounts(new GatewayProperties(new GatewayProperties.Netlicensing("http://global", "key"), null,
+                sources));
+    }
 }
