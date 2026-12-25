@@ -7,7 +7,7 @@ COPY src ./src
 RUN mvn -B -q package -DskipTests && java -Djarmode=tools -jar target/gateway.jar extract --layers --destination /extracted
 
 FROM eclipse-temurin:25-jre-alpine
-RUN adduser -S -u 10001 gateway
+RUN adduser -S -u 10001 gateway && mkdir /data && chown 10001 /data
 WORKDIR /opt/gateway
 COPY --from=build /extracted/dependencies/ ./
 COPY --from=build /extracted/spring-boot-loader/ ./

@@ -1,6 +1,9 @@
 spring:
   application:
     name: netlicensing-gateway
+  flyway:
+    # replaces the default "*:future": a database that a newer version has migrated must stop the start
+    ignore-migration-patterns: "*:pending"
   web:
     error:
       include-message: never
@@ -27,6 +30,11 @@ gateway:
     api-key: ${NETLICENSING_API_KEY:}
     timeout: ${NETLICENSING_TIMEOUT:30s}
   mappings-dir: ${GATEWAY_MAPPINGS_DIR:}
+  data-dir: ${GATEWAY_DATA_DIR:/data}
+  database:
+    url: ${GATEWAY_DATABASE_URL:}
+    user: ${GATEWAY_DATABASE_USER:}
+    password: ${GATEWAY_DATABASE_PASSWORD:}
   sources:
     fastspring:
       secret: ${FASTSPRING_WEBHOOK_SECRET:}

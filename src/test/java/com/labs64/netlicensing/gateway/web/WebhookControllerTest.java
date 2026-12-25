@@ -13,6 +13,7 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.util.Base64;
 import java.util.Map;
 
@@ -23,10 +24,12 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.api.io.TempDir;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 
@@ -34,6 +37,8 @@ import com.github.tomakehurst.wiremock.junit5.WireMockExtension;
 import com.labs64.netlicensing.gateway.NlicStubs;
 
 @ExtendWith(OutputCaptureExtension.class)
+// closes the database before its directory is removed
+@DirtiesContext
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 class WebhookControllerTest {
 
@@ -44,8 +49,12 @@ class WebhookControllerTest {
     private static final String TOKEN = "tok-very-secret";
     private static final String API_KEY = "apikey-very-secret";
 
+    @TempDir
+    private static Path dataDir;
+
     @DynamicPropertySource
     static void properties(final DynamicPropertyRegistry registry) {
+        registry.add("gateway.data-dir", dataDir::toString);
         registry.add("gateway.netlicensing.base-url", () -> NLIC.baseUrl() + "/core/v2/rest");
         registry.add("gateway.netlicensing.api-key", () -> API_KEY);
         registry.add("gateway.mappings-dir", () -> "src/test/resources/mappings/web");

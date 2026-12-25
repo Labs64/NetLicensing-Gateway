@@ -24,5 +24,9 @@ hs_err_pid*
 
 target
 
+# built-in database
+*.mv.db
+*.trace.db
+
 # OS X
 .DS_Store
