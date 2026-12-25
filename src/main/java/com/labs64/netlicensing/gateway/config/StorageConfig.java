@@ -6,12 +6,14 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.DriverManager;
 import java.sql.SQLException;
+import java.util.regex.Pattern;
 
 import javax.sql.DataSource;
 
 import org.apache.commons.logging.Log;
 import org.apache.commons.logging.LogFactory;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.beans.factory.config.BeanFactoryPostProcessor;
 import org.springframework.boot.flyway.autoconfigure.FlywayConfigurationCustomizer;
 import org.springframework.boot.jdbc.DataSourceBuilder;
 import org.springframework.context.annotation.Bean;
@@ -31,7 +33,6 @@ public class StorageConfig {
     public static final String H2_OPTIONS =
             ";MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE;WRITE_DELAY=0;DB_CLOSE_ON_EXIT=FALSE";
 
-    // not with @Value, which takes "#{" in a password for an expression and shows it if that fails
     private static final String URL = "gateway.database.url";
     private static final String USER = "gateway.database.user";
     private static final String PASSWORD = "gateway.database.password";
@@ -39,12 +40,21 @@ public class StorageConfig {
     /** The error code of H2. */
     private static final int ALREADY_OPEN = 90020;
 
+    /** A login in the URL would be shown by the pool, the driver and Flyway. In a real one, "@" is written "%40". */
+    private static final Pattern LOGIN = Pattern.compile("@|[?&]\\s*(user|password)\\s*=", Pattern.CASE_INSENSITIVE);
+
     private static final Log LOG = LogFactory.getLog(StorageConfig.class);
 
     @Bean
     DataSource dataSource(final Environment settings, @Value("${gateway.data-dir}") final Path dataDir) {
-        return dataSource(settings.getRequiredProperty(URL), settings.getRequiredProperty(USER),
-                settings.getRequiredProperty(PASSWORD), dataDir, Path.of("/proc/self/mountinfo"));
+        final String url = settings.getRequiredProperty(URL);
+        final String user = settings.getRequiredProperty(USER);
+        final String password = settings.getRequiredProperty(PASSWORD);
+        if (!url.isBlank()) {
+            requireNoLogin(url);
+            requireConnection(url, user, password);
+        }
+        return dataSource(url, user, password, dataDir, Path.of("/proc/self/mountinfo"));
     }
 
     static DataSource dataSource(final String url, final String user, final String password, final Path dataDir,
@@ -88,6 +98,38 @@ public class StorageConfig {
                         settings.getRequiredProperty(PASSWORD));
             }
         };
+    }
+
+    private static void requireNoLogin(final String url) {
+        if (!url.startsWith("jdbc:postgresql:") || LOGIN.matcher(url).find()) {
+            throw new IllegalStateException("GATEWAY_DATABASE_URL must start with jdbc:postgresql: and hold no login. "
+                    + "Set GATEWAY_DATABASE_USER and GATEWAY_DATABASE_PASSWORD instead.");
+        }
+    }
+
+    /** What the server answers can name the user, so the message has only the kind of error, and no cause. */
+    private static void requireConnection(final String url, final String user, final String password) {
+        try {
+            DriverManager.getConnection(url, user, password).close();
+        } catch (final SQLException e) {
+            final String state = String.valueOf(e.getSQLState());
+            throw new IllegalStateException(switch (state) {
+                case "28P01", "28000" -> "The database refuses the login in GATEWAY_DATABASE_USER and "
+                        + "GATEWAY_DATABASE_PASSWORD, or connections from here";
+                case "3D000" -> "The database named in GATEWAY_DATABASE_URL does not exist";
+                default -> "Cannot connect to the database in GATEWAY_DATABASE_URL: SQL state " + state
+                        + (e.getCause() == null ? "" : ", " + e.getCause().getClass().getSimpleName());
+            });
+        }
+    }
+
+    /**
+     * Without this, "#{" in a setting would start an expression wherever {@code @Value} is used, and the message that
+     * it fails would show the setting.
+     */
+    @Bean
+    static BeanFactoryPostProcessor noExpressions() {
+        return beans -> beans.setBeanExpressionResolver(null);
     }
 
     private static void requireWritable(final Path directory) {

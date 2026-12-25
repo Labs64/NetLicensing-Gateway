@@ -2,12 +2,14 @@ package com.labs64.netlicensing.gateway.config;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assumptions.assumeThat;
 
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.SQLException;
+import java.util.HashMap;
 import java.util.Map;
 
 import javax.sql.DataSource;
@@ -19,14 +21,16 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.boot.WebApplicationType;
 import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.context.ConfigurableApplicationContext;
-import org.springframework.context.annotation.AnnotationConfigApplicationContext;
-import org.springframework.core.env.MapPropertySource;
+import org.springframework.core.env.StandardEnvironment;
+import org.springframework.core.env.SystemEnvironmentPropertySource;
 import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.jdbc.datasource.SingleConnectionDataSource;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
@@ -66,18 +70,91 @@ class StorageConfigTest {
         assertThat(dir.resolve("gateway.mv.db")).exists();
     }
 
-    /** As an expression it would fail the start, with the password in the message. */
-    @Test
-    void aPasswordIsNoExpression() {
-        try (AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext()) {
-            context.getEnvironment().getPropertySources().addFirst(new MapPropertySource("test",
-                    Map.of("gateway.database.url", "jdbc:postgresql://localhost/none", "gateway.database.user", "u",
-                            "gateway.database.password", "a#{1 + 1}b#{c")));
-            context.register(StorageConfig.class);
-            context.refresh();
+    /** Starts with these environment variables only. */
+    private ConfigurableApplicationContext startWith(final Map<String, Object> variables) {
+        final StandardEnvironment environment = new StandardEnvironment();
+        final String name = StandardEnvironment.SYSTEM_ENVIRONMENT_PROPERTY_SOURCE_NAME;
+        environment.getPropertySources().replace(name, new SystemEnvironmentPropertySource(name, variables));
+        return new SpringApplicationBuilder(GatewayApplication.class).web(WebApplicationType.NONE)
+                .environment(environment).run();
+    }
 
-            assertThat(context.getBean(HikariDataSource.class).getPassword()).isEqualTo("a#{1 + 1}b#{c");
+    @Test
+    void variablesAreTakenAsTheyAre(final CapturedOutput output) throws IOException {
+        final Path data = Files.createDirectory(dir.resolve("d${x}#{1+1}"));
+
+        try (ConfigurableApplicationContext context = startWith(Map.of(
+                "GATEWAY_DATA_DIR", data.toString(),
+                "GATEWAY_OPS_SOCKET", dir.resolve("o#{1+1}").toString(),
+                "GATEWAY_DATABASE_PASSWORD", "private${x}",
+                "NETLICENSING_API_KEY", "private${",
+                "SHOP_SECRET", "private#{1+1}", "SHOP_PRODUCT_NUMBER", "P1",
+                "WEBHOOK_URL", "http://localhost:1", "GATEWAY_TARGETS_WEBHOOK_SECRET", "private\\${x}"))) {
+            assertThat(context.getBean(GatewayProperties.class).sources().get("shop").secret())
+                    .isEqualTo("private#{1+1}");
         }
+
+        assertThat(data.resolve("gateway.mv.db")).exists();
+        assertThat(output.getAll()).doesNotContain("private");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = { "NETLICENSING_BASE_URL", "NETLICENSING_API_KEY", "NETLICENSING_TIMEOUT",
+            "GATEWAY_MAPPINGS_DIR", "GATEWAY_EVENT_RETENTION", "GATEWAY_OPS_SOCKET", "GATEWAY_DATABASE_URL",
+            "GATEWAY_DATABASE_USER", "GATEWAY_DATABASE_PASSWORD", "FASTSPRING_ACCEPT_TEST_EVENTS",
+            "SHOP_IGNORED_PRODUCTS", "SHOP_PRODUCTS", "WEBHOOK_URL", "WEBHOOK_SECRET" })
+    void aBlankVariableDoesNotStopTheStart(final String name) {
+        final Map<String, Object> variables = new HashMap<>(Map.of("GATEWAY_DATA_DIR", dir.toString(),
+                "GATEWAY_OPS_SOCKET", dir.resolve("ops.sock").toString(), "SHOP_SECRET", "s",
+                "SHOP_PRODUCT_NUMBER", "P1", "NETLICENSING_API_KEY", "k"));
+        if ("NETLICENSING_API_KEY".equals(name)) {
+            variables.remove("SHOP_SECRET");
+        }
+        variables.put(name, "");
+
+        startWith(variables).close();
+    }
+
+    /** There is no /data here, but the message shows that it was meant. */
+    @Test
+    void aBlankDataDirIsTheDefault() {
+        assumeThat(Path.of("/data")).doesNotExist();
+
+        assertThatThrownBy(() -> startWith(Map.of("GATEWAY_DATA_DIR", " ")))
+                .hasStackTraceContaining("Cannot write to the data directory /data.");
+    }
+
+    /** Hikari, the driver and Flyway would show such a URL. */
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "jdbc:postgresql://private-u:private-p@localhost:1/db",
+            "jdbc:postgresql://private-u:private/p?@localhost:1/db",
+            "jdbc:postgresql://localhost:1/db?user=private-u",
+            "jdbc:postgresql://localhost:1/db?ssl=false&password=private-p",
+            "postgres://private-u:private-p@localhost:1/db",
+            "postgresql://localhost:1/private",
+            "jdbc:h2:mem:private" })
+    void aUrlWithALoginIsRefusedAndNotShown(final String url, final CapturedOutput output) {
+        assertThatThrownBy(() -> startWith(Map.of("GATEWAY_DATABASE_URL", url)))
+                .hasStackTraceContaining("GATEWAY_DATABASE_URL must start with jdbc:postgresql: and hold no login")
+                .hasStackTraceContaining("GATEWAY_DATABASE_USER and GATEWAY_DATABASE_PASSWORD");
+
+        assertThat(output.getAll()).contains("GATEWAY_DATABASE_USER").doesNotContain("private");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = { "jdbc:postgresql://nowhere.invalid/db", "jdbc:postgresql://localhost:1/db",
+            "jdbc:postgresql://localhost:port/db" })
+    void aDatabaseThatCannotBeReachedStopsTheStart(final String url, final CapturedOutput output) {
+        assertThatThrownBy(() -> startWith(login(url, "private-u", "private-p")))
+                .hasStackTraceContaining("Cannot connect to the database in GATEWAY_DATABASE_URL");
+
+        assertThat(output.getAll()).contains("GATEWAY_DATABASE_URL").doesNotContain("private");
+    }
+
+    private static Map<String, Object> login(final String url, final String user, final String password) {
+        return Map.of("GATEWAY_DATABASE_URL", url, "GATEWAY_DATABASE_USER", user, "GATEWAY_DATABASE_PASSWORD",
+                password);
     }
 
     @Test
@@ -199,11 +276,56 @@ class StorageConfigTest {
             }
         }
 
+        /** The server names the user in its answer. */
+        @Test
+        void aRefusedLoginIsNotShown(final CapturedOutput output) {
+            final String url = Databases.postgresServer().getJdbcUrl();
+
+            assertThatThrownBy(() -> startWith(login(url, "private-u", "private-p")))
+                    .hasStackTraceContaining("refuses the login in GATEWAY_DATABASE_USER and "
+                            + "GATEWAY_DATABASE_PASSWORD");
+
+            assertThat(output.getAll()).contains("GATEWAY_DATABASE_USER").doesNotContain("private");
+        }
+
+        @Test
+        void aMissingDatabaseStopsTheStart(final CapturedOutput output) {
+            final PostgreSQLContainer server = Databases.postgresServer();
+            createRole("private_u", "private-p");
+            final String url = server.getJdbcUrl().replace("/" + server.getDatabaseName(), "/missing");
+
+            assertThatThrownBy(() -> startWith(login(url, "private_u", "private-p")))
+                    .hasStackTraceContaining("The database named in GATEWAY_DATABASE_URL does not exist");
+
+            assertThat(output.getAll()).contains("GATEWAY_DATABASE_URL").doesNotContain("private");
+        }
+
+        @Test
+        void aPasswordIsTakenAsItIs(final CapturedOutput output) {
+            final String password = "private${x}#{1+1}\\${";
+            createRole("odd", password);
+
+            // the only password that has to be in the URL, that of a client key
+            startWith(login(url(Databases.postgresServer(), "sslpassword=private"), "odd", password)).close();
+
+            assertThat(output.getAll()).doesNotContain("private");
+        }
+
+        private void createRole(final String name, final String password) {
+            final PostgreSQLContainer server = Databases.postgresServer();
+            JdbcClient.create(new DriverManagerDataSource(server.getJdbcUrl(), server.getUsername(),
+                    server.getPassword()))
+                    .sql("CREATE ROLE " + name + " SUPERUSER LOGIN PASSWORD '" + password + "'").update();
+        }
+
         private HikariDataSource postgres(final String parameters) {
             final PostgreSQLContainer server = Databases.postgresServer();
+            return StorageConfig.postgres(url(server, parameters), server.getUsername(), server.getPassword());
+        }
+
+        private String url(final PostgreSQLContainer server, final String parameters) {
             final String url = server.getJdbcUrl();
-            return StorageConfig.postgres(url + (url.contains("?") ? "&" : "?") + parameters, server.getUsername(),
-                    server.getPassword());
+            return url + (url.contains("?") ? "&" : "?") + parameters;
         }
 
         private String lockTimeout(final Connection connection) {

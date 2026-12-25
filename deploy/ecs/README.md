@@ -16,8 +16,7 @@ checked for valid JSON and against the AWS documentation, so try it with a test 
    start. `sslmode=require` encrypts the connection but does not check who answers; for `verify-full`, add the
    certificate of the authority to an image of your own and name it with `sslrootcert`.
 2. **Secret.** Create one secret with a JSON object that holds the three keys of the example. `<SECRET_ARN>` is its full
-   ARN. Use letters and digits only for the database password: in an environment variable, `${` and the like would be
-   taken for a placeholder.
+   ARN.
 3. **Roles.** See below.
 4. **Log group.** Create `/ecs/gateway-<VENDOR>`. The Gateway reports problems as `ERROR` lines, once per hour while any
    are open, which suits an alarm on a metric filter.

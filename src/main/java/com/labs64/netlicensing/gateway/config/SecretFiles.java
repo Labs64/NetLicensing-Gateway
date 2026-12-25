@@ -4,6 +4,7 @@ import java.io.IOException;
 import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.HashMap;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.regex.Matcher;
@@ -14,20 +15,23 @@ import org.springframework.boot.EnvironmentPostProcessor;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.logging.DeferredLogFactory;
 import org.springframework.core.env.ConfigurableEnvironment;
+import org.springframework.core.env.MapPropertySource;
+import org.springframework.core.env.MutablePropertySources;
 import org.springframework.core.env.StandardEnvironment;
 import org.springframework.core.env.SystemEnvironmentPropertySource;
 
 /**
- * Settings from files, as Docker and Kubernetes provide secrets: a file named like an environment variable sets it,
- * unless the variable is there. Spring's own config tree does not take such names for what is only bound by its name,
- * such as {@code GATEWAY_TARGETS_MYCRM_URL}. Neither messages nor the log show what is in a file.
+ * Settings from environment variables and from files, as Docker and Kubernetes provide secrets: a file named like a
+ * variable sets it, unless the variable is there. Spring's own config tree does not take such names for what is only
+ * bound by its name, such as {@code GATEWAY_TARGETS_MYCRM_URL}. Values from both are taken as they are, blank ones mean
+ * the default. Neither messages nor the log show a value.
  */
 public class SecretFiles implements EnvironmentPostProcessor {
 
     static final Path DIRECTORY = Path.of("/run/secrets");
+    private static final String VARIABLES = StandardEnvironment.SYSTEM_ENVIRONMENT_PROPERTY_SOURCE_NAME;
     /** Spring treats a source as environment variables if its name ends like this. */
-    private static final String SOURCE =
-            "secretFiles-" + StandardEnvironment.SYSTEM_ENVIRONMENT_PROPERTY_SOURCE_NAME;
+    private static final String SOURCE = "secretFiles-" + VARIABLES;
     /** Leaves out what else may be there, such as the directories of Kubernetes. */
     private static final Pattern VARIABLE = Pattern.compile("[A-Z][A-Z0-9_]*");
     /** The start of a placeholder up to its brace. */
@@ -50,15 +54,26 @@ public class SecretFiles implements EnvironmentPostProcessor {
     @Override
     public void postProcessEnvironment(final ConfigurableEnvironment environment,
             final SpringApplication application) {
-        if (!Files.isDirectory(directory)) {
-            return;
+        final Map<String, Object> variables = variables(environment);
+        final Map<String, Object> files = Files.isDirectory(directory) ? read() : new TreeMap<>();
+        // also a blank variable wins
+        files.keySet().removeAll(variables.keySet());
+        variables.values().removeIf(value -> value.toString().isBlank());
+
+        final MutablePropertySources sources = environment.getPropertySources();
+        sources.replace(VARIABLES, new SystemEnvironmentPropertySource(VARIABLES, variables));
+        if (!files.isEmpty()) {
+            log.info("Settings from files in " + directory + ": " + files.keySet());
+            sources.addAfter(VARIABLES, new SystemEnvironmentPropertySource(SOURCE, files));
         }
-        final Map<String, Object> values = read();
-        if (!values.isEmpty()) {
-            log.info("Settings from files in " + directory + ": " + values.keySet());
-            environment.getPropertySources().addAfter(StandardEnvironment.SYSTEM_ENVIRONMENT_PROPERTY_SOURCE_NAME,
-                    new SystemEnvironmentPropertySource(SOURCE, values));
+    }
+
+    private static Map<String, Object> variables(final ConfigurableEnvironment environment) {
+        final Map<String, Object> values = new HashMap<>();
+        if (environment.getPropertySources().get(VARIABLES) instanceof MapPropertySource source) {
+            source.getSource().forEach((name, value) -> values.put(name, literal(value.toString())));
         }
+        return values;
     }
 
     private Map<String, Object> read() {

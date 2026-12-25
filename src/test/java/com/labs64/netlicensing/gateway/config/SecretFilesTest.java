@@ -5,16 +5,22 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assumptions.assumeThat;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.boot.EnvironmentPostProcessor;
 import org.springframework.boot.context.config.ConfigDataEnvironmentPostProcessor;
@@ -26,6 +32,7 @@ import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.core.env.ConfigurableEnvironment;
 import org.springframework.core.env.StandardEnvironment;
 import org.springframework.core.env.SystemEnvironmentPropertySource;
+import org.springframework.core.io.ClassPathResource;
 import org.springframework.core.io.support.SpringFactoriesLoader;
 
 @ExtendWith(OutputCaptureExtension.class)
@@ -101,13 +108,48 @@ class SecretFilesTest {
     /** Spring would otherwise replace parts of a password, or show it in the message that it cannot. */
     @ParameterizedTest
     @ValueSource(strings = { "a${b}c", "a${b:x}c", "${", "a\\b${c}", "a\\${b}", "#{1 + 1}", "a:b\\:c$}", "a${b}c${d",
-            "${a${b}\\${c:d}}", "{\\${\\\\a${}", "$${a}$" })
+            "${a${b}\\${c:d}}", "{\\${\\\\a${}", "$${a}$",
+            "a\\b", "${x}", "#{1+1}" })
     void aValueIsTakenAsItIs(final String value) throws IOException {
         file("GATEWAY_DATABASE_PASSWORD", value);
         file("GATEWAY_TARGETS_MYCRM_SECRET", value);
+        // the other kinds of settings, as variables: in application.yml, or only bound by their names
+        for (final String name : List.of("GATEWAY_DATABASE_USER", "NETLICENSING_API_KEY", "SHOP_SECRET",
+                "WEBHOOK_SECRET", "GATEWAY_DATA_DIR", "GATEWAY_TARGETS_OTHER_SECRET", "GATEWAY_SOURCES_MYSHOP_SECRET",
+                "GATEWAY_SOURCES_MYSHOP_APIKEY")) {
+            variables.put(name, value);
+        }
 
         assertThat(setting("gateway.database.password")).isEqualTo(value);
-        assertThat(properties().targets().get("mycrm").secret()).isEqualTo(value);
+        assertThat(setting("gateway.database.user")).isEqualTo(value);
+        assertThat(setting("gateway.data-dir")).isEqualTo(value);
+        final GatewayProperties properties = properties();
+        assertThat(properties.netlicensing().apiKey()).isEqualTo(value);
+        assertThat(properties.sources().get("shop").secret()).isEqualTo(value);
+        assertThat(properties.sources().get("myshop").secret()).isEqualTo(value);
+        assertThat(properties.sources().get("myshop").apiKey()).isEqualTo(value);
+        assertThat(properties.targets().get("webhook").secret()).isEqualTo(value);
+        assertThat(properties.targets().get("mycrm").secret()).isEqualTo(value);
+        assertThat(properties.targets().get("other").secret()).isEqualTo(value);
+        assertThat(environment(dir.resolve("missing")).getProperty("gateway.database.user"))
+                .as("without files").isEqualTo(value);
+    }
+
+    static Stream<Arguments> settings() throws IOException {
+        return Pattern.compile("([a-z-]+): \\$\\{([A-Z_]+):(.*)}")
+                .matcher(new ClassPathResource("application.yml").getContentAsString(StandardCharsets.UTF_8))
+                .results().map(setting -> Arguments.of(setting.group(2), setting.group(3)));
+    }
+
+    @ParameterizedTest
+    @MethodSource("settings")
+    void aBlankVariableMeansTheDefault(final String name, final String normal) throws IOException {
+        file(name, "file");
+        for (final String blank : List.of("", " \t")) {
+            variables.put(name, blank);
+
+            assertThat(environment(dir).resolvePlaceholders("${" + name + ":" + normal + "}")).isEqualTo(normal);
+        }
     }
 
     @ParameterizedTest
