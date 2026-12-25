@@ -1,6 +1,6 @@
-# Local run and test: the gateway next to a fake NetLicensing API. All secrets here are dummies.
-# To use a real NetLicensing account, export NETLICENSING_BASE_URL, NETLICENSING_API_KEY and the
-# product settings before "docker compose up" (see README).
+# Local sandbox: the gateway next to a fake NetLicensing API, for trying and testing on your machine.
+# The secrets here are public dummies, so none of them can be overridden. To run against a real
+# NetLicensing account, use "docker run" with your own settings (see README).
 services:
   gateway:
     build: .
@@ -8,16 +8,16 @@ services:
     ports:
       - "127.0.0.1:${GATEWAY_PORT:-8080}:8080"
     environment:
-      NETLICENSING_BASE_URL: ${NETLICENSING_BASE_URL:-http://netlicensing:8080/core/v2/rest}
-      NETLICENSING_API_KEY: ${NETLICENSING_API_KEY:-local-api-key}
-      FASTSPRING_WEBHOOK_SECRET: ${FASTSPRING_WEBHOOK_SECRET:-local-webhook-secret}
-      FASTSPRING_PRODUCT_NUMBER: ${FASTSPRING_PRODUCT_NUMBER:-P001}
-      FASTSPRING_PRODUCTS: ${FASTSPRING_PRODUCTS:-cloud-storage=E001,pro-monthly=E002}
-      FASTSPRING_IGNORED_PRODUCTS: ${FASTSPRING_IGNORED_PRODUCTS:-}
-      FASTSPRING_ACCEPT_TEST_EVENTS: ${FASTSPRING_ACCEPT_TEST_EVENTS:-false}
-      EXAMPLE_TOKEN: ${EXAMPLE_TOKEN:-local-example-token}
-      EXAMPLE_PRODUCT_NUMBER: ${EXAMPLE_PRODUCT_NUMBER:-P001}
-      EXAMPLE_PRODUCTS: ${EXAMPLE_PRODUCTS:-pro=E001}
+      NETLICENSING_BASE_URL: http://netlicensing:8080/core/v2/rest
+      NETLICENSING_API_KEY: local-api-key
+      FASTSPRING_WEBHOOK_SECRET: local-webhook-secret
+      FASTSPRING_PRODUCT_NUMBER: P001
+      FASTSPRING_PRODUCTS: cloud-storage=E001,pro-monthly=E002
+      FASTSPRING_IGNORED_PRODUCTS: ""
+      FASTSPRING_ACCEPT_TEST_EVENTS: "false"
+      EXAMPLE_TOKEN: local-example-token
+      EXAMPLE_PRODUCT_NUMBER: P001
+      EXAMPLE_PRODUCTS: pro=E001
     depends_on:
       - netlicensing
 

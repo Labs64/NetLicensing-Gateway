@@ -1,0 +1,100 @@
+package com.labs64.netlicensing.gateway;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+import org.junit.jupiter.api.Test;
+import org.springframework.boot.context.properties.bind.Binder;
+import org.springframework.boot.context.properties.source.ConfigurationPropertySources;
+import org.springframework.core.env.StandardEnvironment;
+import org.springframework.core.env.SystemEnvironmentPropertySource;
+
+import com.labs64.netlicensing.gateway.config.GatewayProperties;
+
+/** The documentation and local files must not drift from the code. */
+class DocsConsistencyTest {
+
+    private static final List<String> DOCS = List.of("README.md", "CONTRIBUTING.md", "AGENTS.md",
+            "docs/mapping-format.md", ".claude/skills/gateway-add-source/SKILL.md",
+            ".claude/skills/gateway-setup/SKILL.md", ".claude/skills/gateway-troubleshoot/SKILL.md");
+
+    private static final Pattern REPO_PATH = Pattern.compile(
+            "(?<![\\w/.-])((?:src|local|samples|schema|docs|\\.claude|\\.github)/[\\w./-]*[\\w-])");
+
+    private static final Pattern VARIABLE = Pattern.compile(
+            "\\b((?:NETLICENSING|FASTSPRING|EXAMPLE|GATEWAY)_[A-Z_]*[A-Z])\\b");
+
+    private static String read(final String file) throws IOException {
+        return Files.readString(Path.of(file));
+    }
+
+    @Test
+    void documentedPathsExist() throws IOException {
+        final List<String> missing = new ArrayList<>();
+        for (final String doc : DOCS) {
+            final Matcher matcher = REPO_PATH.matcher(read(doc));
+            while (matcher.find()) {
+                if (!Files.exists(Path.of(matcher.group(1)))) {
+                    missing.add(doc + ": " + matcher.group(1));
+                }
+            }
+        }
+        assertThat(missing).isEmpty();
+    }
+
+    @Test
+    void documentedVariablesExist() throws IOException {
+        final String known = read("src/main/resources/application.yml") + read("docker-compose.yml")
+                + read("local/smoke.sh") + read("local/send-event.sh");
+        final List<String> unknown = new ArrayList<>();
+        for (final String doc : DOCS) {
+            final Matcher matcher = VARIABLE.matcher(read(doc));
+            while (matcher.find()) {
+                // GATEWAY_SOURCES_<NAME>_* is Spring's binding for sources added by the reader
+                if (!matcher.group(1).startsWith("GATEWAY_SOURCES") && !known.contains(matcher.group(1))) {
+                    unknown.add(doc + ": " + matcher.group(1));
+                }
+            }
+        }
+        assertThat(unknown).isEmpty();
+    }
+
+    @Test
+    void skillsDescribeThemselves() throws IOException {
+        for (final String doc : DOCS.stream().filter(d -> d.endsWith("SKILL.md")).toList()) {
+            assertThat(read(doc)).as(doc).startsWith("---\n").contains("\nname: ", "\ndescription: ");
+        }
+        assertThat(read("CLAUDE.md")).contains("@AGENTS.md");
+    }
+
+    @Test
+    void aNewSourceCanBeConfiguredByEnvironmentVariables() {
+        final StandardEnvironment environment = new StandardEnvironment();
+        environment.getPropertySources().replace(StandardEnvironment.SYSTEM_ENVIRONMENT_PROPERTY_SOURCE_NAME,
+                new SystemEnvironmentPropertySource(StandardEnvironment.SYSTEM_ENVIRONMENT_PROPERTY_SOURCE_NAME,
+                        Map.of("GATEWAY_SOURCES_MYSHOP_SECRET", "s", "GATEWAY_SOURCES_MYSHOP_PRODUCTNUMBER", "P9",
+                                "GATEWAY_SOURCES_MYSHOP_PRODUCTS", "a=E1")));
+
+        final GatewayProperties properties = new Binder(ConfigurationPropertySources.get(environment))
+                .bind("gateway", GatewayProperties.class).get();
+
+        assertThat(properties.sources().get("myshop").productNumber()).isEqualTo("P9");
+        assertThat(properties.sources().get("myshop").products()).isEqualTo("a=E1");
+    }
+
+    @Test
+    void theLocalSandboxCannotBePointedAtARealAccount() throws IOException {
+        // it carries publicly known secrets, so nothing about the account or the secrets may be overridable
+        assertThat(read("docker-compose.yml"))
+                .doesNotContain("${NETLICENSING", "${FASTSPRING", "${EXAMPLE")
+                .contains("http://netlicensing:8080/core/v2/rest", "127.0.0.1:");
+    }
+}
