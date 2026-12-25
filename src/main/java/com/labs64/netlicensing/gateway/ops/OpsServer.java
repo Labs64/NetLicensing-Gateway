@@ -185,8 +185,15 @@ public class OpsServer implements SmartLifecycle {
             if (!read(client, key, request)) {
                 return;
             }
+            final String answer;
+            if (isComplete(request)) {
+                answer = run(request);
+            } else {
+                discardRest(client, key, request);
+                answer = answer(1, "The request is too large\n");
+            }
             key.interestOps(SelectionKey.OP_WRITE);
-            write(client, key, isComplete(request) ? run(request) : answer(1, "The request is too large\n"));
+            write(client, key, answer);
         }
     }
 
@@ -200,6 +207,17 @@ public class OpsServer implements SmartLifecycle {
             }
         }
         return true;
+    }
+
+    /** The client writes all of its request before it reads, and a close with bytes left unread can drop the answer. */
+    private void discardRest(final SocketChannel client, final SelectionKey key, final ByteBuffer request)
+            throws IOException {
+        final long end = System.nanoTime() + patience.toNanos();
+        while (!isComplete(request) && await(key, end)) {
+            if (client.read(request.clear()) < 0) {
+                return;
+            }
+        }
     }
 
     private void write(final SocketChannel client, final SelectionKey key, final String answer) throws IOException {

@@ -7,8 +7,6 @@ import java.sql.Connection;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
-import java.time.OffsetDateTime;
-import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -34,6 +32,7 @@ import com.labs64.netlicensing.gateway.ledger.GrantRequest;
 import com.labs64.netlicensing.gateway.ledger.Ledger;
 import com.labs64.netlicensing.gateway.ledger.Problem;
 import com.labs64.netlicensing.gateway.licensing.InMemoryLicensing;
+import com.labs64.netlicensing.gateway.support.Jdbc;
 import com.labs64.netlicensing.gateway.sync.GrantSync;
 
 import tools.jackson.databind.json.JsonMapper;
@@ -315,7 +314,7 @@ abstract class OutboxTest {
         for (int n = 1; n <= 250; n++) {
             jdbc.sql("INSERT INTO change_log (id, type, fields, created_at) VALUES (?, 't', ?, ?)")
                     .params("c" + n, "{\"id\":\"c" + n + "\",\"type\":\"t\",\"version\":1,\"at\":\"" + NOW + "\"}",
-                            NOW.atOffset(ZoneOffset.UTC)).update();
+                            Jdbc.utc(NOW)).update();
         }
         final Outbox outbox = outbox(crm);
         final List<Integer> woken = new ArrayList<>();
@@ -513,7 +512,6 @@ abstract class OutboxTest {
     }
 
     private void at(final String license, final Instant time) {
-        final OffsetDateTime created = time.atOffset(ZoneOffset.UTC);
-        jdbc.sql("UPDATE change_log SET created_at = ? WHERE license = ?").params(created, license).update();
+        jdbc.sql("UPDATE change_log SET created_at = ? WHERE license = ?").params(Jdbc.utc(time), license).update();
     }
 }

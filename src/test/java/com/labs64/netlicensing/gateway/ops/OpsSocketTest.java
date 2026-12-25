@@ -279,6 +279,26 @@ class OpsSocketTest {
     }
 
     @Test
+    void theClientHearsThatItsRequestIsFarTooLarge() {
+        server(OpsSocketTest::echo);
+
+        assertThat(run("x".repeat(3_000_000))).isEqualTo(1);
+
+        assertThat(output).isEqualTo("The request is too large\n");
+    }
+
+    @Test
+    void aRequestWithoutAnEndIsCutOff() throws IOException {
+        server(OpsSocketTest::echo);
+        try (SocketChannel client = connect(socket())) {
+            client.write(ByteBuffer.wrap("x".repeat(70_000).getBytes(UTF_8)));
+
+            assertThat(new String(Channels.newInputStream(client).readAllBytes(), UTF_8))
+                    .isEqualTo("1 25\nThe request is too large\n");
+        }
+    }
+
+    @Test
     void aClientThatSendsNothingOrReadsNothingIsCutOff() throws IOException {
         server((args, out) -> {
             out.print("x".repeat(3_000_000));

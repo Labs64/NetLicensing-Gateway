@@ -86,16 +86,16 @@ class StorageConfigTest {
         try (ConfigurableApplicationContext context = startWith(Map.of(
                 "GATEWAY_DATA_DIR", data.toString(),
                 "GATEWAY_OPS_SOCKET", dir.resolve("o#{1+1}").toString(),
-                "GATEWAY_DATABASE_PASSWORD", "private${x}",
-                "NETLICENSING_API_KEY", "private${",
-                "SHOP_SECRET", "private#{1+1}", "SHOP_PRODUCT_NUMBER", "P1",
-                "WEBHOOK_URL", "http://localhost:1", "GATEWAY_TARGETS_WEBHOOK_SECRET", "private\\${x}"))) {
+                "GATEWAY_DATABASE_PASSWORD", "topsecret${x}",
+                "NETLICENSING_API_KEY", "topsecret${",
+                "SHOP_SECRET", "topsecret#{1+1}", "SHOP_PRODUCT_NUMBER", "P1",
+                "WEBHOOK_URL", "http://localhost:1", "GATEWAY_TARGETS_WEBHOOK_SECRET", "topsecret\\${x}"))) {
             assertThat(context.getBean(GatewayProperties.class).sources().get("shop").secret())
-                    .isEqualTo("private#{1+1}");
+                    .isEqualTo("topsecret#{1+1}");
         }
 
         assertThat(data.resolve("gateway.mv.db")).exists();
-        assertThat(output.getAll()).doesNotContain("private");
+        assertThat(output.getAll()).doesNotContain("topsecret");
     }
 
     @ParameterizedTest
@@ -127,44 +127,45 @@ class StorageConfigTest {
     /** Hikari, the driver and Flyway would show such a URL. */
     @ParameterizedTest
     @ValueSource(strings = {
-            "jdbc:postgresql://private-u:private-p@localhost:1/db",
-            "jdbc:postgresql://private-u:private/p?@localhost:1/db",
-            "jdbc:postgresql://localhost:1/db?user=private-u",
-            "jdbc:postgresql://localhost:1/db?ssl=false&password=private-p",
-            "postgres://private-u:private-p@localhost:1/db",
-            "postgresql://localhost:1/private",
-            "jdbc:h2:mem:private" })
+            "jdbc:postgresql://topsecret-u:topsecret-p@localhost:1/db",
+            "jdbc:postgresql://topsecret-u:topsecret/p?@localhost:1/db",
+            "jdbc:postgresql://localhost:1/db?user=topsecret-u",
+            "jdbc:postgresql://localhost:1/db?ssl=false&password=topsecret-p",
+            "postgres://topsecret-u:topsecret-p@localhost:1/db",
+            "postgresql://localhost:1/topsecret",
+            "jdbc:h2:mem:topsecret" })
     void aUrlWithALoginIsRefusedAndNotShown(final String url, final CapturedOutput output) {
         assertThatThrownBy(() -> startWith(Map.of("GATEWAY_DATABASE_URL", url)))
                 .hasStackTraceContaining("GATEWAY_DATABASE_URL must start with jdbc:postgresql: and hold no login")
                 .hasStackTraceContaining("GATEWAY_DATABASE_USER and GATEWAY_DATABASE_PASSWORD");
 
-        assertThat(output.getAll()).contains("GATEWAY_DATABASE_USER").doesNotContain("private");
+        assertThat(output.getAll()).contains("GATEWAY_DATABASE_USER").doesNotContain("topsecret");
     }
 
     /** The driver would log these, or at least a part. */
     @ParameterizedTest
     @ValueSource(strings = {
-            "jdbc:postgresql://name:private%40localhost/db",
-            "jdbc:postgresql://name:private@localhost%2Fdb",
-            "jdbc:postgresql://name%3Aprivate%40localhost:1/db",
-            "jdbc:postgresql://name:private/localhost/db",
-            "jdbc:postgresql://localhost:1,name:private%40localhost:1/db",
-            "jdbc:postgresql://localhost:private/db",
-            "jdbc:postgresql://[::1]private/db",
-            "jdbc:postgresql://[private]:1/db",
-            "jdbc:postgresql://private",
-            "jdbc:postgresql://localhost:1private/db",
-            "jdbc:postgresql://localhost:99999/private",
-            "jdbc:postgresql://localhost:1/private%zz",
-            "jdbc:postgresql:/private",
-            "jdbc:postgresql:name:private%40localhost/db",
-            "jdbc:postgresql://,/private" })
+            "jdbc:postgresql://name:topsecret%40localhost/db",
+            "jdbc:postgresql://name:topsecret@localhost%2Fdb",
+            "jdbc:postgresql://name%3Atopsecret%40localhost:1/db",
+            "jdbc:postgresql://name:topsecret/localhost/db",
+            "jdbc:postgresql://localhost:1,name:topsecret%40localhost:1/db",
+            "jdbc:postgresql://localhost:topsecret/db",
+            "jdbc:postgresql://[::1]topsecret/db",
+            "jdbc:postgresql://[topsecret]:1/db",
+            "jdbc:postgresql://topsecret",
+            "jdbc:postgresql://localhost:1topsecret/db",
+            "jdbc:postgresql://localhost:99999/topsecret",
+            "jdbc:postgresql://localhost:1/topsecret%zz",
+            "jdbc:postgresql:/topsecret",
+            "jdbc:postgresql:name:topsecret%40localhost/db",
+            "jdbc:postgresql://,/topsecret" })
     void aWrongAddressIsRefusedAndNotShown(final String url, final CapturedOutput output) {
         assertThatThrownBy(() -> startWith(Map.of("GATEWAY_DATABASE_URL", url)))
                 .hasStackTraceContaining("GATEWAY_DATABASE_URL");
 
-        assertThat(output.getAll()).contains("GATEWAY_DATABASE_URL").doesNotContain("private", "SQL state", "JDBC URL")
+        assertThat(output.getAll()).contains("GATEWAY_DATABASE_URL")
+                .doesNotContain("topsecret", "SQL state", "JDBC URL")
                 .containsAnyOf("is not an address like jdbc:postgresql://host:5432/database", "hold no login");
     }
 
@@ -172,10 +173,10 @@ class StorageConfigTest {
     @ValueSource(strings = { "jdbc:postgresql://nowhere.invalid/db", "jdbc:postgresql://localhost:1/db",
             "jdbc:postgresql://[::1]:1/db?ApplicationName=a%40b", "jdbc:postgresql://localhost:1,my_host.invalid/db" })
     void aDatabaseThatCannotBeReachedStopsTheStart(final String url, final CapturedOutput output) {
-        assertThatThrownBy(() -> startWith(login(url, "private-u", "private-p")))
+        assertThatThrownBy(() -> startWith(login(url, "topsecret-u", "topsecret-p")))
                 .hasStackTraceContaining("Cannot connect to the database in GATEWAY_DATABASE_URL");
 
-        assertThat(output.getAll()).contains("GATEWAY_DATABASE_URL").doesNotContain("private");
+        assertThat(output.getAll()).contains("GATEWAY_DATABASE_URL").doesNotContain("topsecret");
     }
 
     private static Map<String, Object> login(final String url, final String user, final String password) {
@@ -307,34 +308,34 @@ class StorageConfigTest {
         void aRefusedLoginIsNotShown(final CapturedOutput output) {
             final String url = Databases.postgresServer().getJdbcUrl();
 
-            assertThatThrownBy(() -> startWith(login(url, "private-u", "private-p")))
+            assertThatThrownBy(() -> startWith(login(url, "topsecret-u", "topsecret-p")))
                     .hasStackTraceContaining("refuses the login in GATEWAY_DATABASE_USER and "
                             + "GATEWAY_DATABASE_PASSWORD");
 
-            assertThat(output.getAll()).contains("GATEWAY_DATABASE_USER").doesNotContain("private");
+            assertThat(output.getAll()).contains("GATEWAY_DATABASE_USER").doesNotContain("topsecret");
         }
 
         @Test
         void aMissingDatabaseStopsTheStart(final CapturedOutput output) {
             final PostgreSQLContainer server = Databases.postgresServer();
-            createRole("private_u", "private-p");
+            createRole("topsecret_u", "topsecret-p");
             final String url = server.getJdbcUrl().replace("/" + server.getDatabaseName(), "/missing");
 
-            assertThatThrownBy(() -> startWith(login(url, "private_u", "private-p")))
+            assertThatThrownBy(() -> startWith(login(url, "topsecret_u", "topsecret-p")))
                     .hasStackTraceContaining("The database named in GATEWAY_DATABASE_URL does not exist");
 
-            assertThat(output.getAll()).contains("GATEWAY_DATABASE_URL").doesNotContain("private");
+            assertThat(output.getAll()).contains("GATEWAY_DATABASE_URL").doesNotContain("topsecret");
         }
 
         @Test
         void aPasswordIsTakenAsItIs(final CapturedOutput output) {
-            final String password = "private${x}#{1+1}\\${";
+            final String password = "topsecret${x}#{1+1}\\${";
             createRole("odd", password);
 
             // the only password that has to be in the URL, that of a client key
-            startWith(login(url(Databases.postgresServer(), "sslpassword=private"), "odd", password)).close();
+            startWith(login(url(Databases.postgresServer(), "sslpassword=topsecret"), "odd", password)).close();
 
-            assertThat(output.getAll()).doesNotContain("private");
+            assertThat(output.getAll()).doesNotContain("topsecret");
         }
 
         private void createRole(final String name, final String password) {

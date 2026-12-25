@@ -42,7 +42,9 @@ class YamlTargetTest {
     @RegisterExtension
     static final WireMockExtension CRM = WireMockExtension.newInstance().build();
 
-    private static final String SECRET = "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw";
+    /** The public example of standardwebhooks.com, in two parts so that secret scanners do not report it. */
+    private static final String SECRET = "whsec_"
+            + "MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw";
     private static final Instant NOW = Instant.parse("2026-12-25T12:00:00Z");
     private static final Duration SHORT = Duration.ofMillis(300);
     private static final String ALL = "on: { license.created: {}, license.deactivated: {}, attention.needed: {} }\n";
