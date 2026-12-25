@@ -39,7 +39,29 @@
         <cel.version>0.16.0</cel.version>
         <wiremock.version>3.13.1</wiremock.version>
         <jacoco.version>0.8.16</jacoco.version>
+        <bouncycastle.version>1.87</bouncycastle.version>
     </properties>
+
+    <dependencyManagement>
+        <dependencies>
+            <!-- netlicensing-client brings in 1.82, which has published vulnerabilities -->
+            <dependency>
+                <groupId>org.bouncycastle</groupId>
+                <artifactId>bcprov-jdk18on</artifactId>
+                <version>${bouncycastle.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.bouncycastle</groupId>
+                <artifactId>bcpkix-jdk18on</artifactId>
+                <version>${bouncycastle.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.bouncycastle</groupId>
+                <artifactId>bcutil-jdk18on</artifactId>
+                <version>${bouncycastle.version}</version>
+            </dependency>
+        </dependencies>
+    </dependencyManagement>
 
     <dependencies>
         <dependency>
