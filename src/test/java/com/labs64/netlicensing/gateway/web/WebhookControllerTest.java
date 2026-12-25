@@ -25,10 +25,12 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.api.io.TempDir;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
@@ -68,6 +70,9 @@ class WebhookControllerTest {
 
     @LocalServerPort
     private int port;
+
+    @Autowired
+    private JdbcClient jdbc;
 
     @BeforeEach
     void netLicensing() {
@@ -148,6 +153,26 @@ class WebhookControllerTest {
     }
 
     @Test
+    void aFailedEventLeavesNothingBehind() throws Exception {
+        final String failing = event("e1", "zzz").replace("acc1", "acc-failed");
+
+        assertThat(sendBatch(batch(failing, event("e2", "a"))).statusCode()).isEqualTo(202);
+
+        assertThat(jdbc.sql("SELECT number FROM customer").query(String.class).list()).contains("acc1")
+                .doesNotContain("acc-failed");
+    }
+
+    @Test
+    void aNetLicensingOutageDoesNotFailTheRequest() throws Exception {
+        NLIC.stubFor(any(anyUrl()).willReturn(NlicStubs.error(500, "ServiceException", "down")));
+
+        assertThat(sendBatch(batch(event("outage", "a"))).statusCode()).isEqualTo(200);
+
+        assertThat(jdbc.sql("SELECT dirty, last_error FROM license_grant WHERE number = 'o-outage'").query()
+                .singleRow()).containsEntry("dirty", true).containsEntry("last_error", "500 ServiceException");
+    }
+
+    @Test
     void allFailedIs500() throws Exception {
         assertThat(sendBatch(batch(event("e1", "zzz"))).statusCode()).isEqualTo(500);
     }
@@ -173,7 +198,8 @@ class WebhookControllerTest {
         for (final int status : new int[] { 400, 500 }) {
             NLIC.stubFor(any(anyUrl()).willReturn(
                     NlicStubs.error(status, "IllegalArgumentException", "jane@x.test Jane Buyer " + API_KEY)));
-            seen.append(sendBatch(body).body());
+            // a new event, as nothing is sent for one that is applied already
+            seen.append(sendBatch(batch(event("leak-" + status, "a"))).body());
         }
         seen.append(send("test-batch", "X-Sig", "forged-signature", body).body());
 

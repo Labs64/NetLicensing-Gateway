@@ -5,9 +5,12 @@ import static org.assertj.core.api.Assertions.assertThat;
 import java.io.ByteArrayOutputStream;
 import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.api.io.TempDir;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 
@@ -39,7 +42,9 @@ class CheckCommandTest {
     void printsNoLogLines(final CapturedOutput log) {
         check("check", EXAMPLE, "samples/example/purchase.txt");
 
-        assertThat(log.getAll()).doesNotContain("MappingEngine");
+        check("check", FASTSPRING, "samples/fastspring/return-created.json");
+
+        assertThat(log.getAll()).isEmpty();
     }
 
     @Test
@@ -58,13 +63,52 @@ class CheckCommandTest {
 
     @Test
     void existingEntitiesCanBeDeclared() {
-        assertThat(check("check", FASTSPRING, "samples/fastspring/charge-completed.json", "--products",
-                "pro-monthly=E2", "--existing", "acc-1")).isZero();
-        assertThat(check("check", FASTSPRING, "samples/fastspring/return-created.json", "--existing",
-                "ord-1-cloud-storage-1")).isZero();
+        assertThat(check("check", FASTSPRING, "samples/fastspring/order-completed.json", "--existing",
+                "acc-1,ord-1-cloud-storage-1")).isZero();
 
-        assertThat(output()).contains("create license ord-2-pro-monthly-1", "set licensee acc-1 fsSeq_sub-1=2",
-                "deactivate license ord-1-cloud-storage-1");
+        assertThat(output()).contains("create license ord-1-cloud-storage-2").doesNotContain("create licensee");
+    }
+
+    @Test
+    void anExistingLicenseIsDeactivatedByARefundInTheSameSample(@TempDir final Path directory) throws Exception {
+        final String order = Files.readString(Path.of("samples/fastspring/order-completed.json")).strip();
+        final String refund = Files.readString(Path.of("samples/fastspring/return-created.json")).strip();
+        final int first = order.indexOf('{', 1);
+        final Path both = directory.resolve("both.json");
+        // the refund first, so that the last license is looked up without being created
+        Files.writeString(both, refund.substring(0, refund.lastIndexOf(']')) + "," + order.substring(first));
+
+        assertThat(check("check", FASTSPRING, both.toString(), "--existing", "ord-1-cloud-storage-3")).isZero();
+        assertThat(output()).contains("create license ord-1-cloud-storage-2",
+                "deactivate license ord-1-cloud-storage-3").doesNotContain("Failed");
+    }
+
+    @Test
+    void aRefundWithoutItsPurchaseIsNamedAsWaiting() {
+        assertThat(check("check", FASTSPRING, "samples/fastspring/return-created.json")).isZero();
+
+        assertThat(output()).contains("event evt-return-1 return.created",
+                "waiting ord-1-cloud-storage: purchase not found");
+    }
+
+    @Test
+    void aSyncThatFailsFailsTheCheck(@TempDir final Path directory) throws Exception {
+        final Path mapping = directory.resolve("clash.yaml");
+        Files.writeString(mapping, """
+                source: clash
+                verify: { type: token, header: X-T }
+                events: { each: body.events, id: event.id, type: event.type }
+                on:
+                  one: [ { license.create: { licensee: event.acc, number: '"o"', product: '"a"', quantity: '1' } } ]
+                  two: [ { license.create: { licensee: event.acc, number: '"o-1"', product: '"a"' } } ]
+                """);
+        final Path sample = directory.resolve("sample.json");
+        Files.writeString(sample, """
+                {"events": [{"id": "1", "type": "one", "acc": "c1"}, {"id": "2", "type": "two", "acc": "c2"}]}
+                """);
+
+        assertThat(check("check", mapping.toString(), sample.toString())).isEqualTo(1);
+        assertThat(output()).contains("Failed: o-1: license belongs to another licensee");
     }
 
     @Test

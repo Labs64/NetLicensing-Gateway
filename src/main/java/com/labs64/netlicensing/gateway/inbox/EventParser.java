@@ -1,4 +1,4 @@
-package com.labs64.netlicensing.gateway.web;
+package com.labs64.netlicensing.gateway.inbox;
 
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
@@ -10,7 +10,6 @@ import java.util.Map;
 import org.springframework.stereotype.Component;
 
 import com.labs64.netlicensing.gateway.config.SourceRuntime;
-import com.labs64.netlicensing.gateway.engine.Event;
 import com.labs64.netlicensing.gateway.mapping.Events;
 import com.labs64.netlicensing.gateway.mapping.Expression;
 import com.labs64.netlicensing.gateway.mapping.ExpressionException;

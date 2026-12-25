@@ -52,9 +52,14 @@ class SourceRegistryTest {
     }
 
     @Test
-    void secretWithoutMappingStopsStartup() {
-        assertThatThrownBy(() -> new SourceRegistry(properties(null, "key", source("s", "P1")),
-                "classpath*:mappings/none/*.yaml")).hasMessageContaining("demo");
+    void namesTheSourcesThatHaveASecretButNoMapping() {
+        final SourceRegistry registry = new SourceRegistry(properties(null, "key", source("s", "")),
+                "classpath*:mappings/none/*.yaml");
+
+        assertThat(registry.withoutMapping()).containsExactly("demo");
+        assertThat(registry.enabled()).isEmpty();
+        assertThat(new SourceRegistry(properties(null, "key", source("s", "P1")), BUILTIN).withoutMapping())
+                .isEmpty();
     }
 
     @Test

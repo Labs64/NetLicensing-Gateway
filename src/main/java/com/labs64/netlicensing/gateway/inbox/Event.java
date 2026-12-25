@@ -1,4 +1,4 @@
-package com.labs64.netlicensing.gateway.engine;
+package com.labs64.netlicensing.gateway.inbox;
 
 import java.util.Map;
 

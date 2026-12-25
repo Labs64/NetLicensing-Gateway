@@ -1,4 +1,4 @@
-package com.labs64.netlicensing.gateway.web;
+package com.labs64.netlicensing.gateway.inbox;
 
 import static org.assertj.core.api.Assertions.assertThat;
 

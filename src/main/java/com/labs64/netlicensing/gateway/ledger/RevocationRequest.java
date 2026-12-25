@@ -1,6 +1,7 @@
 package com.labs64.netlicensing.gateway.ledger;
 
 /**
+ * @param product may be null
  * @param reason identifies the revocation within its grant, may be null
  * @param units null means all
  * @param matchGroup null unless the step is inside a requireMatch loop

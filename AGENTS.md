@@ -8,8 +8,10 @@ Java 25, Spring Boot 4, Maven. No database.
 | Path | Content |
 |---|---|
 | `src/main/java/com/labs64/netlicensing/gateway/mapping/` | Mapping model, loader, CEL expressions |
-| `src/main/java/com/labs64/netlicensing/gateway/engine/` | Runs the steps for an event |
-| `src/main/java/com/labs64/netlicensing/gateway/web/` | Endpoint, verification, parsing |
+| `src/main/java/com/labs64/netlicensing/gateway/web/` | Endpoint |
+| `src/main/java/com/labs64/netlicensing/gateway/inbox/` | Verification, parsing, runs the steps for an event |
+| `src/main/java/com/labs64/netlicensing/gateway/ledger/` | What was bought and revoked, which licenses exist |
+| `src/main/java/com/labs64/netlicensing/gateway/sync/` | Makes NetLicensing match the ledger |
 | `src/main/java/com/labs64/netlicensing/gateway/licensing/` | The port to NetLicensing and its adapter |
 | `src/main/resources/sources/` | Shipped mappings |
 | `samples/` | Payloads used by tests, the check command and the smoke test |

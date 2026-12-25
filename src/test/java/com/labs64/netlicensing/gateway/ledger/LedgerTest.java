@@ -850,6 +850,61 @@ abstract class LedgerTest {
         assertThat(changes()).hasSize(1);
     }
 
+    // revocations that wait for their purchase
+
+    @Test
+    void aRevocationIsReportedWhileItWaitsForItsPurchase() {
+        refund("r1", 1);
+        refund("r2", 1);
+        ledger.reportWaiting();
+        ledger.reportWaiting();
+
+        assertThat(ledger.problems()).singleElement().satisfies(problem -> {
+            assertThat(problem.kind()).isEqualTo("waiting");
+            assertThat(problem.source()).isEqualTo("s");
+            assertThat(problem.reference()).isEqualTo(GRANT);
+            assertThat(problem.reason()).isEqualTo("purchase not found");
+        });
+        assertThat(changes()).as("nobody else is told").isEmpty();
+
+        buy(3);
+        ledger.reportWaiting();
+        assertThat(ledger.problems()).isEmpty();
+    }
+
+    @Test
+    void aGroupIsReportedOnceAndOnlyIfNoneOfItHasAPurchase() {
+        revokeInGroup("s", "o1-a", "e1@m.yaml:3");
+        revokeInGroup("s", "o1-b", "e1@m.yaml:3");
+        revokeInGroup("s", "o2-a", "jane@x.test@m.yaml:3");
+        // the same group of another source is another one
+        revokeInGroup("t", "o1-a", "e1@m.yaml:3");
+        ledger.reportWaiting();
+        assertThat(ledger.problems()).extracting(Problem::kind).containsOnly("waiting");
+        assertThat(ledger.problems()).extracting(problem -> problem.source() + " " + problem.reference())
+                .containsExactlyInAnyOrder("s e1", "s ***", "t e1");
+
+        buy(1);
+        ledger.reportWaiting();
+        assertThat(ledger.problems()).extracting(problem -> problem.source() + " " + problem.reference())
+                .containsExactlyInAnyOrder("s ***", "t e1");
+    }
+
+    private void revokeInGroup(final String source, final String number, final String group) {
+        ledger.revoke(new RevocationRequest(source, number, null, "x", null, Report.GROUP, group));
+    }
+
+    @Test
+    void reportingWhatWaitsLeavesOtherProblemsAlone() {
+        ledger.revoke(new RevocationRequest("s", GRANT, "a", "x", 1, Report.NEVER, null));
+        final Problem other = new Problem("k", "sync", "s", GRANT, "Timeout");
+        ledger.report(other, false);
+
+        ledger.reportWaiting();
+
+        assertThat(ledger.problems()).containsExactly(other);
+    }
+
     // e-mail addresses
 
     @Test

@@ -9,6 +9,8 @@ import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.yaml.snakeyaml.LoaderOptions;
 import org.yaml.snakeyaml.Yaml;
 import org.yaml.snakeyaml.constructor.SafeConstructor;
@@ -21,10 +23,11 @@ import org.yaml.snakeyaml.nodes.SequenceNode;
 /** Reads a mapping file and rejects anything it does not fully understand. */
 public final class MappingLoader {
 
+    private static final Logger LOG = LoggerFactory.getLogger(MappingLoader.class);
     private static final Pattern NAME = Pattern.compile("[a-z][a-z0-9-]*");
     private static final Pattern VARIABLE = Pattern.compile("[A-Za-z_][A-Za-z0-9_]*");
-    private static final Set<String> OPERATIONS = Set.of("forEach", "licensee.read", "licensee.ensure",
-            "licensee.setProperty", "license.create", "license.deactivate");
+    private static final Set<String> OPERATIONS = Set.of("forEach", "claim", "licensee.ensure",
+            "licensee.setProperty", "licensee.link", "license.create", "license.deactivate");
 
     public Mapping load(final String yaml, final String fileName) {
         final Node root;
@@ -55,6 +58,9 @@ public final class MappingLoader {
                     ? choice(top.get("input"), Map.of("json", InputFormat.JSON, "form", InputFormat.FORM))
                     : InputFormat.JSON;
             final Events events = events(required(top, root, "events"));
+            if (top.containsKey("ack")) {
+                LOG.warn("{}: ack has no effect since 3.1 and can be removed", at(top.get("ack")));
+            }
             final AckMode ack = top.containsKey("ack")
                     ? choice(top.get("ack"),
                             Map.of("all-or-nothing", AckMode.ALL_OR_NOTHING, "processed-ids", AckMode.PROCESSED_IDS))
@@ -93,8 +99,8 @@ public final class MappingLoader {
             final List<Step> steps = new ArrayList<>();
             for (final Node item : sequence.getValue()) {
                 final Step step = step(item, scope);
-                if (step instanceof Step.ReadLicensee read) {
-                    scope.add(read.as());
+                if (step instanceof Step.Claim claim) {
+                    scope.add(claim.as());
                 }
                 steps.add(step);
             }
@@ -103,6 +109,9 @@ public final class MappingLoader {
 
         private Step step(final Node node, final Set<String> scope) {
             final Map<String, Node> fields = entries(node, "step");
+            if (fields.containsKey("licensee.read")) {
+                throw error(node, "licensee.read was removed in 3.1, use claim");
+            }
             final List<String> operations = fields.keySet().stream().filter(OPERATIONS::contains).toList();
             if (operations.size() > 1) {
                 throw error(node, "a step has exactly one operation, found " + operations);
@@ -118,9 +127,10 @@ public final class MappingLoader {
             allow(node, fields, operation, operation, "when");
             final Node arguments = fields.get(operation);
             return switch (operation) {
-                case "licensee.read" -> {
-                    final Map<String, Node> args = object(arguments, operation, "number", "as");
-                    yield new Step.ReadLicensee(when, expression(required(args, arguments, "number"), scope),
+                case "claim" -> {
+                    final Map<String, Node> args = object(arguments, operation, "key", "by", "as");
+                    yield new Step.Claim(when, expression(required(args, arguments, "key"), scope),
+                            expression(required(args, arguments, "by"), scope),
                             variable(required(args, arguments, "as")));
                 }
                 case "licensee.ensure" -> {
@@ -133,6 +143,12 @@ public final class MappingLoader {
                     yield new Step.SetLicenseeProperty(when, expression(required(args, arguments, "number"), scope),
                             expression(required(args, arguments, "name"), scope),
                             expression(required(args, arguments, "value"), scope));
+                }
+                case "licensee.link" -> {
+                    final Map<String, Node> args = object(arguments, operation, "number", "system", "id");
+                    yield new Step.LinkLicensee(when, expression(required(args, arguments, "number"), scope),
+                            expression(required(args, arguments, "system"), scope),
+                            expression(required(args, arguments, "id"), scope));
                 }
                 case "license.create" -> {
                     final Map<String, Node> args = object(arguments, operation, "licensee", "number", "product",

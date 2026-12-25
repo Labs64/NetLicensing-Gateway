@@ -26,6 +26,13 @@ class RecordingLicensing implements Licensing {
         this.existing = new HashSet<>(existing);
     }
 
+    /** An existing license counts as belonging to the licensee that a purchase names. */
+    void owned(final String license, final String licensee) {
+        if (existing.contains(license)) {
+            licenses.putIfAbsent(license, new LicenseState(true, null, licensee));
+        }
+    }
+
     @Override
     public Optional<LicenseeState> findLicensee(final Account account, final String number) {
         if (existing.contains(number)) {
@@ -51,9 +58,6 @@ class RecordingLicensing implements Licensing {
 
     @Override
     public Optional<LicenseState> findLicense(final Account account, final String number) {
-        if (existing.contains(number)) {
-            licenses.putIfAbsent(number, new LicenseState(true, null, null));
-        }
         return Optional.ofNullable(licenses.get(number));
     }
 
@@ -75,6 +79,6 @@ class RecordingLicensing implements Licensing {
     @Override
     public void deactivateLicense(final Account account, final String number, final String reason) {
         out.println("  deactivate license " + number);
-        licenses.put(number, new LicenseState(false, reason, null));
+        licenses.computeIfPresent(number, (key, license) -> new LicenseState(false, reason, license.licensee()));
     }
 }

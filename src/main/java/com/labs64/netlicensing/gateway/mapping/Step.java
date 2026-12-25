@@ -12,7 +12,8 @@ public sealed interface Step {
             implements Step {
     }
 
-    record ReadLicensee(Expression when, Expression number, String as) implements Step {
+    /** {@code as} is true for later steps if {@code key} is held by {@code by}; false if the step is skipped. */
+    record Claim(Expression when, Expression key, Expression by, String as) implements Step {
     }
 
     record EnsureLicensee(Expression when, Expression number, Expression alias, Map<String, Expression> properties)
@@ -21,6 +22,10 @@ public sealed interface Step {
 
     record SetLicenseeProperty(Expression when, Expression number, Expression name, Expression value)
             implements Step {
+    }
+
+    /** {@code id} is what the licensee is called in another system. */
+    record LinkLicensee(Expression when, Expression number, Expression system, Expression id) implements Step {
     }
 
     record CreateLicense(Expression when, Expression licensee, Expression number, Expression product,

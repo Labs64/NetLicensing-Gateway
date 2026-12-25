@@ -1,4 +1,4 @@
-package com.labs64.netlicensing.gateway.engine;
+package com.labs64.netlicensing.gateway.inbox;
 
 /** An event that could not be applied. The reason is safe to log: it never holds request data. */
 public class EventFailedException extends RuntimeException {

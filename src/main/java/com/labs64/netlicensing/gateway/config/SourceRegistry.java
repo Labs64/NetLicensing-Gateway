@@ -7,12 +7,14 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 import org.apache.commons.logging.Log;
 import org.apache.commons.logging.LogFactory;
@@ -26,13 +28,14 @@ import com.labs64.netlicensing.gateway.mapping.Mapping;
 import com.labs64.netlicensing.gateway.mapping.MappingException;
 import com.labs64.netlicensing.gateway.mapping.MappingLoader;
 
-/** Loads all mappings and holds the sources this deployment has a secret for. */
+/** Loads all mappings and holds those this deployment has a secret for. */
 @Component
 public class SourceRegistry {
 
     private static final Log LOG = LogFactory.getLog(SourceRegistry.class);
 
     private final Map<String, SourceRuntime> sources = new LinkedHashMap<>();
+    private final Set<String> withoutMapping = new LinkedHashSet<>();
 
     @Autowired
     public SourceRegistry(final GatewayProperties properties) {
@@ -44,15 +47,15 @@ public class SourceRegistry {
         mappings.putAll(external(properties.mappingsDir()));
         if (properties.sources() != null) {
             properties.sources().forEach((name, source) -> {
-                if (hasText(source.secret())) {
+                if (!hasText(source.secret())) {
+                    return;
+                }
+                if (mappings.containsKey(name)) {
                     sources.put(name, runtime(name, source, mappings.get(name), properties.netlicensing()));
+                } else {
+                    withoutMapping.add(name);
                 }
             });
-        }
-        if (sources.isEmpty()) {
-            LOG.warn("No source is enabled: set a verification secret to enable one.");
-        } else {
-            LOG.info("Enabled sources: " + sources.keySet());
         }
     }
 
@@ -60,11 +63,17 @@ public class SourceRegistry {
         return Optional.ofNullable(sources.get(source));
     }
 
+    public Collection<SourceRuntime> enabled() {
+        return Collections.unmodifiableCollection(sources.values());
+    }
+
+    /** Names with a secret but no mapping file, which only makes sense for a source written in Java. */
+    public Set<String> withoutMapping() {
+        return Collections.unmodifiableSet(withoutMapping);
+    }
+
     private static SourceRuntime runtime(final String name, final GatewayProperties.Source source,
             final Mapping mapping, final GatewayProperties.Netlicensing global) {
-        if (mapping == null) {
-            throw new MappingException("source '" + name + "' has a secret but no mapping file");
-        }
         final Account account = Accounts.account(source, global);
         require(name, "base-url", account.baseUrl());
         require(name, "api-key", account.apiKey());

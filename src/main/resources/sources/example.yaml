@@ -5,7 +5,6 @@ input: form
 events:
   id: event.order_id
   type: event.event
-ack: all-or-nothing
 on:
   purchase:
     - licensee.ensure: { number: event.customer_id }

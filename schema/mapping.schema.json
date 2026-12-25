@@ -91,7 +91,9 @@
       "enum": [
         "all-or-nothing",
         "processed-ids"
-      ]
+      ],
+      "deprecated": true,
+      "description": "Has no effect since 3.1"
     },
     "on": {
       "type": "object",
@@ -115,11 +117,16 @@
             "type": "object",
             "additionalProperties": false,
             "properties": {
-              "licensee.read": {
+              "claim": {
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
-                  "number": {
+                  "key": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "A CEL expression"
+                  },
+                  "by": {
                     "type": "string",
                     "minLength": 1,
                     "description": "A CEL expression"
@@ -129,7 +136,8 @@
                   }
                 },
                 "required": [
-                  "number",
+                  "key",
+                  "by",
                   "as"
                 ]
               },
@@ -140,7 +148,7 @@
               }
             },
             "required": [
-              "licensee.read"
+              "claim"
             ]
           },
           {
@@ -222,6 +230,46 @@
             },
             "required": [
               "licensee.setProperty"
+            ]
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "licensee.link": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "number": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "A CEL expression"
+                  },
+                  "system": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "A CEL expression"
+                  },
+                  "id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "A CEL expression"
+                  }
+                },
+                "required": [
+                  "number",
+                  "system",
+                  "id"
+                ]
+              },
+              "when": {
+                "type": "string",
+                "minLength": 1,
+                "description": "A CEL expression"
+              }
+            },
+            "required": [
+              "licensee.link"
             ]
           },
           {

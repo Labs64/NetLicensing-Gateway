@@ -33,21 +33,17 @@ on:
             ? event.data.items.exists(i, has(i.subscription) && i.subscription.state == "trial"
             && i.subscription.id == item.parentSubscription)
             : has(item.parentSubscription.state) && item.parentSubscription.state == "trial"))
-        - licensee.read: { number: event.data.account.id, as: lic }
+        # the billing period this order pays for; a trial leaves it free
+        - claim: { key: 'item.subscription.id + "#" + string(item.subscription.sequence)', by: event.data.id, as: mine }
           when: >-
             has(item.subscription) && item.subscription.state != "trial" && has(item.subscription.sequence)
-        - licensee.setProperty:
-            number: event.data.account.id
-            name: '"fsSeq_" + item.subscription.id'
-            value: item.subscription.sequence
-          when: >-
-            has(item.subscription) && item.subscription.state != "trial" && has(item.subscription.sequence)
-            && item.subscription.sequence >
-            (("fsSeq_" + item.subscription.id) in lic ? int(lic["fsSeq_" + item.subscription.id]) : 0)
 
-  # Renewal: only a billing period that has not been licensed yet.
+  # Renewal: only a billing period that no other order has paid for.
   subscription.charge.completed:
-    - licensee.read: { number: event.data.account.id, as: lic }
+    - claim:
+        key: event.data.subscription.id + "#" + string(event.data.sequence)
+        by: event.data.order.id
+        as: mine
       when: event.data.status == "successful"
     # the order lines of this subscription and of its add-ons
     - forEach: >-
@@ -59,20 +55,13 @@ on:
         ? i.parentSubscription : i.parentSubscription.id) == event.data.subscription.id))
         : [{"product": event.data.subscription.product}]
       as: item
-      when: &newPeriod >-
-        event.data.status == "successful" && event.data.sequence >
-        (("fsSeq_" + event.data.subscription.id) in lic ? int(lic["fsSeq_" + event.data.subscription.id]) : 0)
+      when: mine
       do:
         - license.create:
             licensee: event.data.account.id
             number: event.data.order.id + "-" + item.product
             product: item.product
             quantity: 'has(item.quantity) ? item.quantity : event.data.subscription.quantity'
-    - licensee.setProperty:
-        number: event.data.account.id
-        name: '"fsSeq_" + event.data.subscription.id'
-        value: event.data.sequence
-      when: *newPeriod
 
   # Refund: deactivate as many units as were returned.
   return.created:

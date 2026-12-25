@@ -3,11 +3,14 @@ package com.labs64.netlicensing.gateway.sources;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import java.util.List;
 import java.util.Map;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
-import com.labs64.netlicensing.gateway.engine.EventFailedException;
+import com.labs64.netlicensing.gateway.inbox.EventFailedException;
 
 class FastSpringMappingTest {
 
@@ -23,8 +26,7 @@ class FastSpringMappingTest {
         fs.send(sample("order-completed"));
 
         assertThat(fs.nlic.licensees).containsOnlyKeys("acc-1");
-        assertThat(fs.nlic.licensees.get("acc-1")).containsEntry("aliases", "[\"jane@example.com\"]")
-                .containsEntry("fsSeq_sub-1", "1");
+        assertThat(fs.nlic.licensees.get("acc-1")).containsEntry("aliases", "[\"jane@example.com\"]");
         assertThat(fs.nlic.licenses).containsOnlyKeys("ord-1-cloud-storage-1", "ord-1-cloud-storage-2",
                 "ord-1-cloud-storage-3", "ord-1-pro-monthly-1", "ord-1-pro-monthly-2");
     }
@@ -73,7 +75,6 @@ class FastSpringMappingTest {
 
         assertThat(fs.nlic.licenses).containsKeys("ord-2-pro-monthly-1", "ord-2-pro-monthly-2")
                 .doesNotContainKeys("ord-3-pro-monthly-1");
-        assertThat(fs.nlic.licensees.get("acc-1")).containsEntry("fsSeq_sub-1", "2");
     }
 
     @Test
@@ -128,13 +129,80 @@ class FastSpringMappingTest {
     }
 
     @Test
-    void replayedOrderDoesNotMoveTheSequenceBack() {
+    void aReplayedOrderDoesNotFreeThePeriod() {
         fs.send(sample("order-completed"));
         fs.send(sample("charge-completed"));
 
         fs.send(sample("order-completed"));
+        fs.send(sample("charge-completed").replace("ord-2", "ord-3"));
 
-        assertThat(fs.nlic.licensees.get("acc-1")).containsEntry("fsSeq_sub-1", "2");
+        assertThat(fs.nlic.licenses).hasSize(7);
+    }
+
+    @Test
+    void aMidPeriodChargeCreatesNothing() {
+        fs.send(sample("order-completed"));
+
+        fs.send(charge("ord-9", 1));
+
+        assertThat(fs.nlic.licenses).hasSize(5);
+    }
+
+    @Test
+    void aLateRenewalStillGetsItsLicense() {
+        fs.send(sample("order-completed"));
+
+        fs.send(charge("ord-3", 3));
+        fs.send(charge("ord-2", 2));
+
+        assertThat(fs.nlic.activeLicenses()).hasSize(9).contains("ord-3-pro-monthly-1", "ord-3-pro-monthly-2",
+                "ord-2-pro-monthly-1", "ord-2-pro-monthly-2");
+    }
+
+    @Test
+    void chargeBeforeItsOrderGivesTheSameLicenses() {
+        fs.send(charge("ord-1", 1));
+        fs.send(sample("order-completed"));
+
+        assertThat(fs.nlic.activeLicenses()).containsExactly("ord-1-cloud-storage-1", "ord-1-cloud-storage-2",
+                "ord-1-cloud-storage-3", "ord-1-pro-monthly-1", "ord-1-pro-monthly-2");
+        assertThat(fs.nlic.licensees.get("acc-1")).containsEntry("aliases", "[\"jane@example.com\"]");
+    }
+
+    @Test
+    void aFailedChargeLeavesThePeriodFree() {
+        fs.send(sample("order-completed"));
+
+        fs.send(charge("ord-2", 2).replace("\"successful\"", "\"failed\""));
+        fs.send(charge("ord-3", 2));
+
+        assertThat(fs.nlic.activeLicenses()).hasSize(7).contains("ord-3-pro-monthly-1", "ord-3-pro-monthly-2");
+    }
+
+    @Test
+    void aTrialLeavesThePeriodFree() {
+        fs.send(sample("order-completed").replace("\"active\"", "\"trial\""));
+
+        fs.send(charge("ord-2", 1));
+
+        assertThat(fs.nlic.activeLicenses()).hasSize(5).contains("ord-2-pro-monthly-1", "ord-2-pro-monthly-2");
+    }
+
+    private static String charge(final String order, final int sequence) {
+        return sample("charge-completed").replace("ord-2", order)
+                .replace("\"sequence\": 2", "\"sequence\": " + sequence);
+    }
+
+    @ParameterizedTest
+    @CsvSource({ "O,R,C", "O,C,R", "R,O,C", "R,C,O", "C,O,R", "C,R,O" })
+    void anyOrderOfOrderRefundAndChargebackEndsTheSame(final String first, final String second, final String third) {
+        final Map<String, String> events = Map.of("O", "order-completed", "R", "return-created",
+                "C", "chargeback-created");
+
+        List.of(first, second, third).forEach(event -> fs.send(sample(events.get(event))));
+
+        assertThat(fs.nlic.activeLicenses()).isEmpty();
+        assertThat(fs.problems()).isEmpty();
     }
 
     @Test

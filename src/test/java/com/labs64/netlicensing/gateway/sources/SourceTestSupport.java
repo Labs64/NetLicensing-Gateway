@@ -7,28 +7,19 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 
-import com.labs64.netlicensing.gateway.config.SourceRuntime;
-import com.labs64.netlicensing.gateway.engine.Event;
-import com.labs64.netlicensing.gateway.engine.MappingEngine;
-import com.labs64.netlicensing.gateway.licensing.Account;
+import com.labs64.netlicensing.gateway.inbox.EventHarness;
 import com.labs64.netlicensing.gateway.licensing.InMemoryLicensing;
-import com.labs64.netlicensing.gateway.mapping.MappingLoader;
-import com.labs64.netlicensing.gateway.web.EventParser;
 
 /** Runs a shipped mapping file against sample payloads. */
 final class SourceTestSupport {
 
-    final InMemoryLicensing nlic = new InMemoryLicensing();
-    final SourceRuntime source;
-    private final EventParser parser = new EventParser();
-    private final MappingEngine engine = new MappingEngine();
+    final InMemoryLicensing nlic;
+    private final EventHarness gateway;
 
     SourceTestSupport(final String name, final Map<String, String> products) {
-        source = new SourceRuntime(
-                new MappingLoader().load(read("src/main/resources/sources/" + name + ".yaml"), name + ".yaml"),
-                "secret", new Account("u", "k"), "P1", products, Set.of("free"), false);
+        gateway = new EventHarness(read("src/main/resources/sources/" + name + ".yaml"), name + ".yaml", products);
+        nlic = gateway.nlic;
     }
 
     static String read(final String path) {
@@ -39,11 +30,12 @@ final class SourceTestSupport {
         }
     }
 
-    List<Event> parse(final String body) {
-        return parser.parse(source, body.getBytes(StandardCharsets.UTF_8));
+    void send(final String body) {
+        gateway.source.parse(body.getBytes(StandardCharsets.UTF_8)).stream().filter(event -> !event.skip())
+                .forEach(gateway::apply);
     }
 
-    void send(final String body) {
-        parse(body).stream().filter(event -> !event.skip()).forEach(event -> engine.process(source, event, nlic));
+    List<String> problems() {
+        return gateway.problems();
     }
 }

@@ -8,12 +8,15 @@ import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 import javax.sql.DataSource;
 
@@ -391,6 +394,40 @@ public class Ledger implements LedgerWriter {
 
     public void resolve(final String problemKey) {
         jdbc.sql("DELETE FROM problem WHERE problem_key = ?").param(problemKey).update();
+    }
+
+    /**
+     * Reports revocations whose purchase has not arrived, as far as the mapping wants that, and resolves those whose
+     * purchase has. Revocations of one group are one problem, and none if any of them has its purchase.
+     */
+    public void reportWaiting() {
+        transaction.executeWithoutResult(status -> {
+            final List<Problem> waiting = new ArrayList<>(jdbc.sql("""
+                    SELECT DISTINCT r.source, r.grant_number FROM revocation r
+                    WHERE r.report = 'ALWAYS' AND NOT EXISTS (SELECT 1 FROM license_grant g
+                        WHERE g.source = r.source AND g.number = r.grant_number)
+                    """).query((row, index) -> waiting("grant", row.getString(1), row.getString(2),
+                            row.getString(2))).list());
+            waiting.addAll(jdbc.sql("""
+                    SELECT r.source, r.match_group FROM revocation r
+                    LEFT JOIN license_grant g ON g.source = r.source AND g.number = r.grant_number
+                    WHERE r.report = 'GROUP' GROUP BY r.source, r.match_group HAVING COUNT(g.id) = 0
+                    """).query((row, index) -> {
+                        final String group = row.getString(2);
+                        // the event id, without the place of the loop
+                        return waiting("group", row.getString(1), group, group.substring(0, group.lastIndexOf('@')));
+                    }).list());
+            final Set<String> keys = waiting.stream().map(Problem::key).collect(Collectors.toSet());
+            jdbc.sql("SELECT problem_key FROM problem WHERE kind = 'waiting'").query(String.class).list().stream()
+                    .filter(key -> !keys.contains(key)).forEach(this::resolve);
+            waiting.forEach(problem -> report(problem, false));
+        });
+    }
+
+    private static Problem waiting(final String what, final String source, final String key,
+            final String reference) {
+        return new Problem("waiting:" + what + ":" + source + ":" + key, "waiting", source, reference,
+                "purchase not found");
     }
 
     /** Those not dismissed, oldest first. */

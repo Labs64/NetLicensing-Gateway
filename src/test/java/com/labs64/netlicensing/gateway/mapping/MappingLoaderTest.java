@@ -8,9 +8,13 @@ import java.util.Map;
 import java.util.Set;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 
+@ExtendWith(OutputCaptureExtension.class)
 class MappingLoaderTest {
 
     static final String HEAD = """
@@ -31,7 +35,7 @@ class MappingLoaderTest {
             ack: processed-ids
             on:
               buy:
-                - licensee.read: { number: event.acc, as: lic }
+                - claim: { key: event.period, by: event.id, as: mine }
                   when: event.n > 1
                 - licensee.ensure: { number: event.acc, alias: event.mail, properties: { a: event.id } }
                 - forEach: event.items
@@ -41,7 +45,8 @@ class MappingLoaderTest {
                     - license.create: { licensee: event.acc, number: item.id, product: item.p, quantity: item.q }
                     - license.deactivate: { number: item.id, product: item.p, units: item.q, reason: event.id, onMissing: skip }
                     - license.deactivate: { number: item.id, units: all }
-                - licensee.setProperty: { number: event.acc, name: '"k"', value: lic.k }
+                - licensee.setProperty: { number: event.acc, name: '"k"', value: 'mine ? "yes" : "no"' }
+                - licensee.link: { number: event.acc, system: '"crm"', id: event.crm }
             """;
 
     private final MappingLoader loader = new MappingLoader();
@@ -58,8 +63,10 @@ class MappingLoaderTest {
         assertThat(mapping.events().skip()).isNotNull();
         final List<Step> steps = mapping.on().get("buy");
         assertThat(steps).extracting(step -> step.getClass().getSimpleName()).containsExactly(
-                "ReadLicensee", "EnsureLicensee", "ForEach", "SetLicenseeProperty");
+                "Claim", "EnsureLicensee", "ForEach", "SetLicenseeProperty", "LinkLicensee");
         assertThat(steps.getFirst().when()).isNotNull();
+        assertThat(((Step.Claim) steps.getFirst()).as()).isEqualTo("mine");
+        assertThat(((Step.SetLicenseeProperty) steps.get(3)).value().eval(Map.of("mine", true))).isEqualTo("yes");
         final Step.ForEach forEach = (Step.ForEach) steps.get(2);
         assertThat(forEach.requireMatch()).isTrue();
         assertThat(forEach.as()).isEqualTo("item");
@@ -67,6 +74,16 @@ class MappingLoaderTest {
         assertThat(((Step.DeactivateLicense) forEach.steps().get(1)).onMissing()).isEqualTo(OnMissing.SKIP);
         assertThat(((Step.DeactivateLicense) forEach.steps().get(2)).onMissing()).isEqualTo(OnMissing.FAIL);
         assertThat(((Step.DeactivateLicense) forEach.steps().get(2)).units().eval(Map.of())).isEqualTo("all");
+    }
+
+    @Test
+    void ackIsAcceptedWithOneWarning(final CapturedOutput output) {
+        loader.load(FULL, "full.yaml");
+        assertThat(output.getAll().lines().filter(line -> line.contains("full.yaml:9: ack has no effect")))
+                .hasSize(1);
+
+        loader.load(HEAD + "on: {}\n", "d.yaml");
+        assertThat(output.getAll()).doesNotContain("d.yaml");
     }
 
     @Test
@@ -97,6 +114,9 @@ class MappingLoaderTest {
             two operations    | HEADon: { buy: [ { licensee.ensure: { number: event.id }, license.deactivate: { number: event.id } } ] }   | one operation
             bad verify type   | source: demo\\nverify: { type: none, header: h }\\nevents: { id: event.id, type: event.type }\\non: {}      | none
             hmac w/o encoding | source: demo\\nverify: { type: hmac-sha256, header: h }\\nevents: { id: event.id, type: event.type }\\non: {} | encoding
+            removed step      | HEADon: { buy: [ { licensee.read: { number: event.id, as: lic } } ] }                                      | r.yaml:4: licensee.read was removed in 3.1, use claim
+            claim w/o as      | HEADon: { buy: [ { claim: { key: event.id, by: event.id } } ] }                                            | as
+            bad ack           | HEADack: sometimes\\non: {}                                                                                 | sometimes
             bad source name   | source: ../x\\nverify: { type: token, header: h }\\nevents: { id: event.id, type: event.type }\\non: {}      | source
             """)
     void rejects(final String name, final String yaml, final String expected) {

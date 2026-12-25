@@ -1,4 +1,4 @@
-package com.labs64.netlicensing.gateway.web;
+package com.labs64.netlicensing.gateway.inbox;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -13,7 +13,6 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import com.labs64.netlicensing.gateway.config.SourceRuntime;
-import com.labs64.netlicensing.gateway.engine.Event;
 import com.labs64.netlicensing.gateway.licensing.Account;
 import com.labs64.netlicensing.gateway.mapping.MappingLoader;
 

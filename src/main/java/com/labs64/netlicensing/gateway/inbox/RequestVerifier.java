@@ -1,4 +1,4 @@
-package com.labs64.netlicensing.gateway.web;
+package com.labs64.netlicensing.gateway.inbox;
 
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
