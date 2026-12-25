@@ -78,9 +78,9 @@ public class Inbox {
 
     /**
      * Saves all events of a request, or none if this fails. One that is known already changes nothing, unless it has
-     * failed: then it is new again, with the content it has now.
+     * failed: then it is new again, with the content it has now. One that is still new is tried at once.
      *
-     * @throws IllegalArgumentException if an event has an id or a type that cannot be stored
+     * @throws UnstorableEventException if an event has an id or a type that cannot be stored
      */
     public void save(final EventSource source, final List<Event> events) {
         events.forEach(Inbox::requireStorable);
@@ -90,14 +90,14 @@ public class Inbox {
 
     private static void requireStorable(final Event event) {
         if (event.id().length() > MAX_ID_LENGTH) {
-            throw new IllegalArgumentException("event id is longer than " + MAX_ID_LENGTH + " characters");
+            throw new UnstorableEventException("event id is longer than " + MAX_ID_LENGTH + " characters");
         }
         if (event.type().length() > MAX_TYPE_LENGTH) {
-            throw new IllegalArgumentException("event type is longer than " + MAX_TYPE_LENGTH + " characters");
+            throw new UnstorableEventException("event type is longer than " + MAX_TYPE_LENGTH + " characters");
         }
         // PostgreSQL has no such character
         if (event.id().indexOf('\0') >= 0 || event.type().indexOf('\0') >= 0) {
-            throw new IllegalArgumentException("event id or type holds a null character");
+            throw new UnstorableEventException("event id or type holds a null character");
         }
     }
 
@@ -114,6 +114,10 @@ public class Inbox {
                     SELECT id FROM event WHERE source = ? AND event_id = ? AND type = ? AND state = 'FAILED' FOR UPDATE
                     """).params(source.name(), event.id(), event.type()).query(Long.class).optional();
             if (failed.isEmpty()) {
+                jdbc.sql("""
+                        DELETE FROM event_retry WHERE event_row IN
+                            (SELECT id FROM event WHERE source = ? AND event_id = ? AND type = ? AND state = 'NEW')
+                        """).params(source.name(), event.id(), event.type()).update();
                 logRepeated(source, event, content);
                 return;
             }
@@ -173,12 +177,30 @@ public class Inbox {
                 """).query(Boolean.class).single();
     }
 
-    /** Makes failed events new again, and those whose source was not configured. The settings may have changed. */
+    /**
+     * Makes failed events new again, and those whose source was not configured; those waiting for their next attempt
+     * are tried at once. The settings may have changed.
+     */
     public void retryFailed() {
+        transaction.executeWithoutResult(status -> {
+            jdbc.sql("""
+                    UPDATE event SET state = 'NEW', reason = NULL
+                    WHERE state = 'FAILED' OR state = 'NEW' AND reason IS NOT NULL
+                    """).update();
+            jdbc.sql("DELETE FROM event_retry").update();
+        });
+    }
+
+    /**
+     * Forgets the content of events that were applied or dismissed by then. The event itself stays, so that it is known
+     * if it comes again.
+     */
+    public void deleteContent(final Instant before) {
         jdbc.sql("""
-                UPDATE event SET state = 'NEW', reason = NULL
-                WHERE state = 'FAILED' OR state = 'NEW' AND reason IS NOT NULL
-                """).update();
+                UPDATE event SET content = NULL
+                WHERE state IN ('APPLIED', 'DISMISSED') AND content IS NOT NULL
+                    AND COALESCE(applied_at, received_at) <= ?
+                """).param(utc(before)).update();
     }
 
     private void apply(final EventSource source, final Stored event) {

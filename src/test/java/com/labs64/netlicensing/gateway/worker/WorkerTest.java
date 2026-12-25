@@ -55,7 +55,7 @@ abstract class WorkerTest {
             shop = new ExampleInbox(storage, "a=E1");
             final Ledger ledger = new Ledger(storage);
             worker = new Worker(owner, shop.inbox, new GrantSync(ledger, licensing, ExampleInbox.accounts()), ledger,
-                    lease, new Housekeeping(storage, 30));
+                    lease, new Housekeeping(shop.inbox, ledger, 30));
             containers.add(this);
         }
 

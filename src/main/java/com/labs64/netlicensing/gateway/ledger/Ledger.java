@@ -444,6 +444,29 @@ public class Ledger implements LedgerWriter {
                         row.getString(4), row.getString(5))).list();
     }
 
+    /** How many problems of each kind are not dismissed. */
+    public Map<String, Integer> openProblemCounts() {
+        final Map<String, Integer> counts = new TreeMap<>();
+        jdbc.sql("SELECT kind, COUNT(*) FROM problem WHERE NOT dismissed GROUP BY kind").query(row -> {
+            counts.put(row.getString(1), row.getInt(2));
+        });
+        return counts;
+    }
+
+    // what has been passed on
+
+    /** Deletes the changes recorded by then that have nothing left to deliver. */
+    public void deleteDeliveredChanges(final Instant before) {
+        final String delivered = """
+                (SELECT c.seq FROM change_log c WHERE c.dispatched AND c.created_at <= ? AND NOT EXISTS
+                    (SELECT 1 FROM delivery d WHERE d.change_seq = c.seq AND d.state IN ('WAITING', 'FAILED')))
+                """;
+        transaction.executeWithoutResult(status -> {
+            jdbc.sql("DELETE FROM delivery WHERE change_seq IN " + delivered).param(utc(before)).update();
+            jdbc.sql("DELETE FROM change_log WHERE seq IN " + delivered).param(utc(before)).update();
+        });
+    }
+
     // parts of the above, always inside its transaction
 
     /** Creates the customer if needed, so that there is a row to lock. */

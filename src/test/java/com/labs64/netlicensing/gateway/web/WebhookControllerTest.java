@@ -8,6 +8,7 @@ import static com.github.tomakehurst.wiremock.client.WireMock.post;
 import static com.github.tomakehurst.wiremock.client.WireMock.urlPathMatching;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
+import static org.mockito.Mockito.mock;
 
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -35,12 +36,15 @@ import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 
 import com.github.tomakehurst.wiremock.junit5.WireMockExtension;
 import com.labs64.netlicensing.gateway.NlicStubs;
+import com.labs64.netlicensing.gateway.inbox.EventSources;
+import com.labs64.netlicensing.gateway.inbox.Inbox;
 
 @ExtendWith(OutputCaptureExtension.class)
 // closes the database before its directory is removed
@@ -80,6 +84,9 @@ class WebhookControllerTest {
 
     @Autowired
     private HealthEndpoint health;
+
+    @Autowired
+    private EventSources sources;
 
     @BeforeEach
     void netLicensing() {
@@ -218,6 +225,23 @@ class WebhookControllerTest {
 
         assertThat(sendBatch(body).statusCode()).isEqualTo(200);
         awaitLicense("o-unlucky");
+    }
+
+    /** Only what the request holds makes it a bad one, which a source may not send again. */
+    @Test
+    void anIllegalArgumentWhileSavingIs500(final CapturedOutput output) throws Exception {
+        final Inbox failing = mock(Inbox.class, invocation -> {
+            throw new IllegalArgumentException("secret of the database");
+        });
+        final String body = batch(event("broken", "a"));
+        final MockHttpServletRequest request = new MockHttpServletRequest();
+        request.addHeader("X-Sig", sign(body));
+        request.setContent(body.getBytes(StandardCharsets.UTF_8));
+
+        assertThat(new WebhookController(sources, failing).receive("test-batch", request).getStatusCode().value())
+                .isEqualTo(500);
+        assertThat(output.getAll()).contains("not saved: IllegalArgumentException")
+                .doesNotContain("secret of the database");
     }
 
     @Test

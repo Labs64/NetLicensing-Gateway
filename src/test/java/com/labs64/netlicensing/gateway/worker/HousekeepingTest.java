@@ -16,6 +16,7 @@ import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.jdbc.core.simple.JdbcClient;
 
+import com.labs64.netlicensing.gateway.inbox.ExampleInbox;
 import com.labs64.netlicensing.gateway.ledger.Ledger;
 import com.labs64.netlicensing.gateway.ledger.Problem;
 
@@ -36,7 +37,11 @@ abstract class HousekeepingTest {
     void open() {
         database = database();
         jdbc = JdbcClient.create(database);
-        housekeeping = new Housekeeping(database, 30);
+        housekeeping = housekeeping(30);
+    }
+
+    private Housekeeping housekeeping(final int retentionDays) {
+        return new Housekeeping(new ExampleInbox(database, "").inbox, new Ledger(database), retentionDays);
     }
 
     @Test
@@ -59,7 +64,7 @@ abstract class HousekeepingTest {
         event("old", "APPLIED", NOW.minus(Duration.ofDays(2)));
         event("recent", "APPLIED", NOW.minus(Duration.ofDays(1)));
 
-        new Housekeeping(database, 2).run(NOW);
+        housekeeping(2).run(NOW);
 
         assertThat(jdbc.sql("SELECT event_id FROM event WHERE content IS NULL").query(String.class).list())
                 .containsExactly("old");

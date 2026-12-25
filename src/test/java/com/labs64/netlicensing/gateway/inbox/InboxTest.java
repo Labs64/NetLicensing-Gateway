@@ -493,6 +493,52 @@ abstract class InboxTest {
         assertThat(count("event_retry")).isZero();
     }
 
+    @Test
+    void aRestartTriesAnEventAtOnceThatWaitedForItsNextAttempt() {
+        final boolean[] broken = { true };
+        final ExampleInbox gateway = waiting(broken);
+        broken[0] = false;
+
+        gateway.inbox.retryFailed();
+        gateway.applyAll();
+
+        assertThat(states()).containsExactly("e1 APPLIED");
+        assertThat(count("event_retry")).isZero();
+    }
+
+    @Test
+    void aRepetitionTriesAnEventAtOnceThatWaitsForItsNextAttempt() {
+        final boolean[] broken = { true };
+        final ExampleInbox gateway = waiting(broken);
+        broken[0] = false;
+
+        gateway.inbox.save(brokenSource(broken), List.of(known("e1")));
+        gateway.applyAll();
+
+        assertThat(states()).containsExactly("e1 APPLIED");
+        assertThat(count("event_retry")).isZero();
+    }
+
+    private static JavaSource brokenSource(final boolean[] broken) {
+        return new JavaSource((event, writer) -> {
+            if (broken[0]) {
+                throw new UncategorizedSQLException("task", "sql", new SQLException("secret"));
+            }
+        });
+    }
+
+    /** An inbox whose event e1 has failed so often that it is tried again only after a while. */
+    private ExampleInbox waiting(final boolean[] broken) {
+        final JavaSource source = brokenSource(broken);
+        final ExampleInbox gateway = new ExampleInbox(database, "", source);
+        gateway.inbox.save(source, List.of(known("e1")));
+        for (int round = 1; round <= 5; round++) {
+            gateway.applyAll();
+        }
+        assertThat(secondsToNextAttempt()).isPositive();
+        return gateway;
+    }
+
     private void nextAttemptIsNow() {
         jdbc.sql("UPDATE event_retry SET next_attempt_at = CURRENT_TIMESTAMP").update();
     }

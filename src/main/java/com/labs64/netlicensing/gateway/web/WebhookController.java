@@ -1,6 +1,7 @@
 package com.labs64.netlicensing.gateway.web;
 
 import java.io.IOException;
+import java.util.List;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -10,9 +11,11 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RestController;
 
+import com.labs64.netlicensing.gateway.inbox.Event;
 import com.labs64.netlicensing.gateway.inbox.EventSource;
 import com.labs64.netlicensing.gateway.inbox.EventSources;
 import com.labs64.netlicensing.gateway.inbox.Inbox;
+import com.labs64.netlicensing.gateway.inbox.UnstorableEventException;
 
 import jakarta.servlet.http.HttpServletRequest;
 
@@ -47,17 +50,34 @@ public class WebhookController {
             LOG.warn("source={} rejected: verification failed", source.name());
             return status(HttpStatus.UNAUTHORIZED);
         }
+        final List<Event> events;
         try {
-            inbox.save(source, source.parse(body));
+            events = source.parse(body);
         } catch (final IllegalArgumentException e) {
-            LOG.warn("source={} rejected: unreadable body", source.name());
-            return status(HttpStatus.BAD_REQUEST);
+            return unreadable(source);
         } catch (final RuntimeException e) {
-            // not confirmed, so the source sends it again; the message may hold values of the events
-            LOG.error("source={} not saved: {}", source.name(), e.getClass().getSimpleName());
-            return status(HttpStatus.INTERNAL_SERVER_ERROR);
+            return notSaved(source, e);
+        }
+        try {
+            inbox.save(source, events);
+        } catch (final UnstorableEventException e) {
+            return unreadable(source);
+        } catch (final RuntimeException e) {
+            return notSaved(source, e);
         }
         return status(HttpStatus.OK);
+    }
+
+    private static ResponseEntity<Void> unreadable(final EventSource source) {
+        LOG.warn("source={} rejected: unreadable body", source.name());
+        return status(HttpStatus.BAD_REQUEST);
+    }
+
+    /** Not confirmed, so the source sends it again. */
+    private static ResponseEntity<Void> notSaved(final EventSource source, final RuntimeException e) {
+        // the message may hold values of the events
+        LOG.error("source={} not saved: {}", source.name(), e.getClass().getSimpleName());
+        return status(HttpStatus.INTERNAL_SERVER_ERROR);
     }
 
     private static ResponseEntity<Void> status(final HttpStatus status) {
