@@ -58,7 +58,7 @@ The built-in target `webhook` sends every change in full and signs it.
 |---|---|
 | `license.created` | A license was created |
 | `license.deactivated` | A license was deactivated |
-| `attention.needed` | An event failed, a sync failed 5 times, or a customer id clashed; once per problem |
+| `attention.needed` | Something needs an operator, see below. Sent once per problem |
 
 | Field | Value |
 |---|---|
@@ -69,7 +69,18 @@ The built-in target `webhook` sends every change in full and signs it.
 | `customerIds` | The customer's ids in other systems, by system, as recorded with `licensee.link` |
 | `license`, `product`, `template` | License number, product id of the source, license template number |
 | `reason` | Why a license was deactivated, for example the refund id, or what needs attention |
-| `reference` | For `attention.needed`: the event id or purchase number |
+| `reference` | For `attention.needed`: the event id, purchase number or customer number |
+
+`attention.needed` is sent when
+
+- an event has failed, keeps being refused by the database, or waits because its source is not configured;
+- a sync with NetLicensing has failed 5 times;
+- the id of a customer in another system belongs to another customer already;
+- a refund finds licenses of 3.0 whose owner is not certain, or a purchase arrives for some that belong to another
+  licensee.
+
+Other problems, such as a refund without its purchase or a failed delivery, appear only in the log and in
+`gateway status`.
 
 Fields that do not apply are absent. A change never holds an e-mail address, event content or a secret. A value that
 may be an e-mail address is replaced by `***`; such an entry in `customerIds` is left out. If your customer numbers are

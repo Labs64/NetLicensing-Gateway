@@ -27,7 +27,8 @@ These are included:
 
 ## Try it locally
 
-You need Docker. This starts the Gateway next to a fake NetLicensing, so no accounts are needed:
+You need a clone of this repository, Docker, bash, curl and openssl. This starts the Gateway next to a fake
+NetLicensing, so no accounts are needed:
 
 ```bash
 docker compose up --build --detach --wait
@@ -37,7 +38,8 @@ docker compose exec gateway gateway explain ord-1-pro-monthly
 docker compose down --volumes
 ```
 
-`200` means that the event is saved. `status` then counts what was done, and `explain` shows why a license exists.
+`200` means that the event is saved. `status` counts what was done, and `explain` shows why a license exists. Right
+after sending, events or purchases may still be waiting; ask again a few seconds later.
 
 ## Run it
 
@@ -60,13 +62,15 @@ To build the image yourself, use `docker build -t netlicensing-gateway .` and th
 - **Keep the volume.** `/data` holds what was bought and which licenses exist. To run several containers, use
   [PostgreSQL](docs/operations.md#storage) instead of the volume.
 - **Put the Gateway behind HTTPS.** Events arrive at `/webhooks/<source>`, for example `/webhooks/fastspring`.
+  `-p 8080:8080` offers plain HTTP on every network interface. If the HTTPS proxy runs on the same host, use
+  `-p 127.0.0.1:8080:8080` instead.
 - `GET /actuator/health` reports whether the Gateway and its database are up.
 - There is an [example for Amazon ECS](deploy/ecs/README.md).
 
 ### Settings
 
 A source is on once its secret is set; it then also needs a product number. A target is on once it has an address and a
-secret. Changes take effect after a [restart](docs/operations.md#values-of-settings).
+secret. To change a setting, [replace the container](docs/operations.md#changing-settings).
 
 | Variable | Meaning |
 |---|---|
@@ -141,8 +145,8 @@ What happens:
 - Subscription add-ons are licensed and renewed with their subscription.
 - A return deactivates as many licenses as were returned; a money-only partial refund of one item deactivates it.
 - A chargeback deactivates the whole order, as far as its products are still in `FASTSPRING_PRODUCTS`.
-- A product that is neither mapped nor ignored fails the event. Add it and restart: failed events are then applied
-  again.
+- A product that is neither mapped nor ignored fails the event. Add it to the settings and
+  [replace the container](docs/operations.md#changing-settings): failed events are then applied again.
 - If a buyer's e-mail already belongs to another licensee, the licenses wait until you have decided in NetLicensing
   which licensee keeps it.
 
@@ -158,8 +162,8 @@ Known limits:
 
 ## Upgrading
 
-- **From 3.0:** the Gateway now needs a volume or PostgreSQL. Read [Upgrading from 3.0](docs/operations.md#upgrading-from-30)
-  first.
+- **From 3.0:** the Gateway now needs a volume or PostgreSQL. Read
+  [Upgrading from 3.0](docs/operations.md#upgrading-from-30) first.
 - **From 2.x:** 3.0 was a rewrite. The MyCommerce connector, the FastSpring "remote server request" and the `/log`
   endpoints are gone. **Rotate every API key that was used with a 2.x connector:** 2.x wrote them into its logs.
 

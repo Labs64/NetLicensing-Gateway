@@ -28,5 +28,8 @@ target
 *.mv.db
 *.trace.db
 
+# settings with secrets
+*.env
+
 # OS X
 .DS_Store

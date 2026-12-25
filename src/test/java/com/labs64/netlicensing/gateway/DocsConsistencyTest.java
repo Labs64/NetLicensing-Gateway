@@ -42,8 +42,8 @@ class DocsConsistencyTest {
     private static final List<String> SETTINGS = List.of("README.md", "docs/operations.md", "docs/mapping-format.md",
             "docs/target-format.md");
 
-    /** In "gateway gateway status" the first one is the container. */
-    private static final Pattern COMMAND = Pattern.compile("\\bgateway (?!gateway )([a-z]+)");
+    /** In "gateway gateway status" the first one is the container; printenv is a program in it. */
+    private static final Pattern COMMAND = Pattern.compile("\\bgateway (?!gateway |printenv )([a-z]+)");
 
     /** A block, or a part of a line, that is set as code. */
     private static final Pattern CODE = Pattern.compile("(?s)```.*?```|`[^`]+`");

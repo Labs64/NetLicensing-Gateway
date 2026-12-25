@@ -103,14 +103,8 @@ the charge is licensed and the renewal is not. A claim that is lost logs a warni
 ## Generic shop and billing
 
 Two shipped sources, `shop` and `billing`, take JSON in the format below, from a system that can produce it or from a
-tool such as n8n in between. Both verify with `standard-webhooks`. A source is off until its secret is set:
-
-| `shop` | `billing` | Value |
-|---|---|---|
-| `SHOP_SECRET` | `BILLING_SECRET` | Signing secret |
-| `SHOP_PRODUCT_NUMBER` | `BILLING_PRODUCT_NUMBER` | NetLicensing product |
-| `SHOP_PRODUCTS` | `BILLING_PRODUCTS` | `product=template,...` |
-| `SHOP_IGNORED_PRODUCTS` | `BILLING_IGNORED_PRODUCTS` | Products that get no license |
+tool such as n8n in between. Both verify with `standard-webhooks`. Their [settings](../README.md#settings) start with
+`SHOP_` and `BILLING_`.
 
 For another verification or format, copy the mapping and change its `source`. How to send from n8n, Make or Zapier is
 described [with the targets](target-format.md#n8n-make-and-zapier).

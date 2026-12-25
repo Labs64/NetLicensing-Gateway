@@ -36,9 +36,9 @@ docker exec <container> gateway status
 - Lists show the newest 100 entries. A value that may be an e-mail address is shown as `***`; to look it up, type the
   real one, which you find in the source system. Event content is never shown.
 - A failed purchase is one whose last sync with NetLicensing failed. It is tried again by itself, at least once an hour.
-- `retry` hands the work to the Gateway; look at `status` a little later. A changed setting needs a restart instead,
-  which also retries all failed events. A delivery that is sent again may arrive after later changes of the same
-  license. It gets 7 more days.
+- `retry` hands the work to the Gateway; look at `status` a little later. After
+  [changing a setting](#changing-settings) you do not need it, as every start retries all failed events. A delivery
+  that is sent again may arrive after later changes of the same license. It gets 7 more days.
 - `dismiss` takes a failed event, one whose source is gone or that the database keeps refusing, a failed delivery, or
   the reference of any other problem in `status`, such as a refund with `purchase not found`. It changes no license, nor
   what the Gateway knows about purchases and refunds. A dismissed event is never applied.
@@ -84,6 +84,18 @@ docker run --rm -v gateway-data:/data:ro -v "$PWD:/backup" alpine tar czf /backu
 docker start gateway
 ```
 
+To restore it, replace what is in the volume:
+
+```bash
+docker stop gateway
+docker run --rm -v gateway-data:/data -v "$PWD:/backup" alpine \
+    sh -c 'rm -rf /data/* && tar xzf /backup/gateway-data.tgz -C /data'
+docker start gateway
+```
+
+The Gateway then does not know the events that came after the backup. Have the sources send them again if they can;
+licenses that exist already are not created twice.
+
 **Another NetLicensing account.** The Gateway does not move licenses. If you point a source to another account, a later
 refund does not find the licenses there: the log says `outcome=missing`, and the license in the old account stays
 active.
@@ -99,15 +111,34 @@ can write to.
 | Content of a failed event | Until it is applied; if you dismiss it, until that many days after it arrived |
 | Content of an event that is ignored | Not stored |
 | E-mail address of a customer | Until the licensee exists in NetLicensing |
-| Delivered changes | As long as the content of applied events |
-| Ids of events, customers, purchases and licenses, and the customer's ids in other systems | For good, because they prevent duplicates |
+| Changes for other systems | That many days after they were recorded, but not before every delivery has succeeded or was dismissed |
+| Problems | Until they are solved; dismissed ones may stay |
+| Properties that a mapping of your own sets with `licensee.ensure`, `licensee.setProperty` or `license.create` | For good |
+| Ids and numbers: of events, customers, purchases, refunds, products, license templates and licenses, the keys of `claim`, and the customer's ids in other systems | For good, because they prevent duplicates |
+| Quantities, times, and states with their reasons | For good |
+
+What is kept for good should say nothing about a person. So do not put names, addresses or other buyer data into
+properties, ids, numbers or keys in a mapping of your own. The shipped files set no properties.
 
 The Gateway does not encrypt the database, so keep it and its backups on encrypted disks.
 
-## Values of settings
+## Changing settings
 
-Settings and files are read at the start, so restart the Gateway after a change. Docker reads `--env-file` only when it
-creates a container: after a change there, remove the container and run it again. The volume keeps the data.
+The Gateway reads its settings at the start, and Docker reads `--env-file` only when it creates a container. So
+`docker restart` is not enough: remove the container and run it again. The volume keeps the data.
+
+```bash
+docker stop gateway
+docker rm gateway
+```
+
+Then use the `docker run` command from [Run it](../README.md#run-it) again. If only a mounted file has changed, such as
+a mapping, `docker restart gateway` is enough. To see which value a container has, ask for that one variable, but not
+for a secret:
+
+```bash
+docker exec gateway printenv FASTSPRING_ACCEPT_TEST_EVENTS
+```
 
 The value of an environment variable is taken as it is: `${`, `#{` and backslashes have no special meaning, so a
 password can hold any character. A blank one means the default. The same is true for the files below.
@@ -173,6 +204,8 @@ NetLicensing once and takes them over, including what was refunded before. This 
   purchase, so it leaves them alone. That happens if both `A` and `A-1` exist, or if several sources use the same
   NetLicensing address and the license was not made from the template that this source has for the product. Look at the
   licenses in NetLicensing, deactivate by hand what was refunded, and `dismiss` the purchase number.
+- **`licenses belong to different licensees`.** The licenses found under the number of one purchase have different
+  owners, so the Gateway leaves them alone too. Do the same as above.
 - **Two systems that cannot be told apart.** If two sources use the same NetLicensing address, sell the same product and
   use the same order numbers, a refund in one can deactivate a license of the other.
 - **Mappings without `quantity`.** A refund of order `A` can take the license of an order `A-1` if `A` never had one.

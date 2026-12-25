@@ -68,7 +68,7 @@ The commands are described in [docs/operations.md](../../docs/operations.md). Wi
   "linuxParameters": { "initProcessEnabled": true, "tmpfs": [{ "containerPath": "/tmp", "size": 64 }] }
   ```
 
-- `stopTimeout` is 90 seconds because a stop waits for the running call to NetLicensing, at most 60 seconds or twice
-  `NETLICENSING_TIMEOUT`. Fargate allows up to 120. What is cut off is done again by the next task, nothing is lost.
+- `stopTimeout` is 90 seconds to let [a stop](../../docs/operations.md#stopping-and-read-only-containers) finish.
+  Fargate allows up to 120.
 - `initProcessEnabled` cleans up after ECS Exec.
 - There is no volume, as everything is in PostgreSQL.

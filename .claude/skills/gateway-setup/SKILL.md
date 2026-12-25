@@ -23,7 +23,11 @@ themselves.
 8. In FastSpring create the webhook as `README.md` lists it, with expansion **on**.
 9. Prove it: with `FASTSPRING_ACCEPT_TEST_EVENTS=true`, place a test order. `gateway status` counts one purchase as done
    and `gateway events` shows the event as applied. Look at the licensee in NetLicensing and, with a target, at
-   `gateway targets`. Then set it back to `false` and restart.
+   `gateway targets`.
+   Then the user sets it back to `false` and replaces the container as described under "Changing settings" in
+   `docs/operations.md`; `docker restart` would keep the old value, and test orders would go on creating licenses. Check
+   it: `docker exec <container> printenv FASTSPRING_ACCEPT_TEST_EVENTS` prints `false`, and `gateway events` shows
+   another test order as `ignored`.
 10. Agree on who looks at `gateway status`, or set an alarm on `ERROR` in the log: the source no longer reports problems.
 
 To upgrade from 3.0, follow "Upgrading from 3.0" in `docs/operations.md` first.
