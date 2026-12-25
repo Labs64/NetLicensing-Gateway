@@ -11,7 +11,6 @@ import java.time.temporal.ChronoUnit;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import java.util.TreeMap;
 import java.util.UUID;
 
@@ -130,6 +129,7 @@ public class Ledger implements LedgerWriter {
     @Override
     public void grant(final GrantRequest request) {
         transaction.executeWithoutResult(status -> {
+            lockGrant(request.source(), request.number());
             final boolean changed = jdbc.sql("""
                     INSERT INTO license_grant (source, number, customer_number, product, template, properties, bought,
                         suffixed)
@@ -154,8 +154,7 @@ public class Ledger implements LedgerWriter {
     public void revoke(final RevocationRequest request) {
         transaction.executeWithoutResult(status -> {
             final String reason = request.reason() == null ? "" : request.reason();
-            // the grant first, as in unitFoundInactive, so that the two cannot block each other
-            final boolean bought = lockGrant(request.source(), request.grantNumber()).isPresent();
+            lockGrant(request.source(), request.grantNumber());
             final boolean changed = jdbc.sql("""
                     INSERT INTO revocation (source, grant_number, product, reason, units, report, match_group)
                     VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING
@@ -163,10 +162,9 @@ public class Ledger implements LedgerWriter {
                             request.report().name(), request.matchGroup())
                     .update() == 1
                     || raise(request.source(), request.grantNumber(), reason, request.units());
-            if (changed && bought) {
-                jdbc.sql("""
-                        UPDATE license_grant SET dirty = TRUE, next_attempt_at = NULL WHERE source = ? AND number = ?
-                        """).params(request.source(), request.grantNumber()).update();
+            if (changed && jdbc.sql("""
+                    UPDATE license_grant SET dirty = TRUE, next_attempt_at = NULL WHERE source = ? AND number = ?
+                    """).params(request.source(), request.grantNumber()).update() == 1) {
                 checkExcess(request.source(), request.grantNumber());
             }
         });
@@ -199,7 +197,7 @@ public class Ledger implements LedgerWriter {
     public void unitCreated(final Grant grant, final int n) {
         transaction.executeWithoutResult(status -> {
             if (insertUnit(grant, n, UnitState.ACTIVE, null)) {
-                record(licenseChange("license.created", grant, n, null));
+                record(licenseChange("license.created", grant, n, null), grant.license(n));
             }
         });
     }
@@ -209,7 +207,8 @@ public class Ledger implements LedgerWriter {
         transaction.executeWithoutResult(status -> {
             final String stored = reason == null ? "" : reason;
             if (deactivateUnit(grant, n, stored)) {
-                record(licenseChange("license.deactivated", grant, n, stored.isEmpty() ? null : stored));
+                record(licenseChange("license.deactivated", grant, n, stored.isEmpty() ? null : stored),
+                        grant.license(n));
             }
         });
     }
@@ -250,14 +249,24 @@ public class Ledger implements LedgerWriter {
                 .query(String.class).optional().orElse("");
     }
 
-    /** Nothing is left to do, unless a purchase or a revocation came in meanwhile: then the grant stays due. */
+    /**
+     * Nothing is left to do, unless a purchase, a revocation or a changed property came in meanwhile: then the grant
+     * stays due. It also does while its customer is not marked as synced, so that has to happen first.
+     */
     public void synced(final Grant grant) {
         transaction.executeWithoutResult(status -> {
-            final int bought = lockGrant(grant.source(), grant.number()).orElseThrow();
+            lockGrant(grant.source(), grant.number());
+            // a changed property marks this row after the customer, so with the row locked the customer is up to date
+            final int bought = jdbc.sql("SELECT bought FROM license_grant WHERE id = ? FOR UPDATE").param(grant.id())
+                    .query(Integer.class).single();
+            final boolean customerSynced = jdbc.sql("""
+                    SELECT NOT EXISTS (SELECT 1 FROM customer c JOIN license_grant g
+                        ON c.source = g.source AND c.number = g.customer_number WHERE g.id = ? AND NOT c.synced)
+                    """).param(grant.id()).query(Boolean.class).single();
             final int owed = owed(grant);
             final Map<Integer, UnitState> units = units(grant);
             final long active = units.values().stream().filter(state -> state == UnitState.ACTIVE).count();
-            final boolean done = active == owed || active < owed && units.size() >= bought;
+            final boolean done = customerSynced && (active == owed || active < owed && units.size() >= bought);
             jdbc.sql("""
                     UPDATE license_grant SET dirty = ?, attempts = 0, next_attempt_at = NULL, last_error = NULL
                     WHERE id = ?
@@ -294,7 +303,7 @@ public class Ledger implements LedgerWriter {
                     mask(problem.reference()), mask(problem.reason()));
             if (announce) {
                 record(new Change(UUID.randomUUID().toString(), "attention.needed", 1, now, problem.source(), null,
-                        null, null, null, null, problem.reason(), problem.reference()));
+                        null, null, null, null, problem.reason(), problem.reference()), null);
             }
         });
     }
@@ -369,10 +378,15 @@ public class Ledger implements LedgerWriter {
         }
     }
 
-    /** Returns the quantity bought, or nothing if there is no such grant yet. */
-    private Optional<Integer> lockGrant(final String source, final String number) {
-        return jdbc.sql("SELECT bought FROM license_grant WHERE source = ? AND number = ? FOR UPDATE")
-                .params(source, number).query(Integer.class).optional();
+    /**
+     * Makes purchases, revocations and the sync of one grant wait for each other, whether or not the grant exists yet.
+     * Comes before any other lock of these, so that they cannot block each other.
+     */
+    private void lockGrant(final String source, final String number) {
+        jdbc.sql("INSERT INTO grant_lock (source, grant_number) VALUES (?, ?) ON CONFLICT DO NOTHING")
+                .params(source, number).update();
+        jdbc.sql("SELECT source FROM grant_lock WHERE source = ? AND grant_number = ? FOR UPDATE")
+                .params(source, number).query(String.class).single();
     }
 
     private boolean insertUnit(final Grant grant, final int n, final UnitState state, final String reason) {
@@ -397,9 +411,10 @@ public class Ledger implements LedgerWriter {
                 customerIds, grant.license(n), grant.product(), grant.template(), reason, null);
     }
 
-    private void record(final Change change) {
+    /** @param license the real number, which is masked in the change; it only orders the changes of one license */
+    private void record(final Change change, final String license) {
         jdbc.sql("INSERT INTO change_log (id, type, license, fields, created_at) VALUES (?, ?, ?, ?, ?)")
-                .params(change.id(), change.type(), change.license(), json.writeValueAsString(change.toMap()),
+                .params(change.id(), change.type(), license, json.writeValueAsString(change.toMap()),
                         utc(change.at()))
                 .update();
     }

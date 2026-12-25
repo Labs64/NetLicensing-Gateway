@@ -27,6 +27,7 @@ abstract class SchemaTest {
             customer      | source, number                             | 's', 'c'
             customer_link | source, customer_number, system, external_id | 's', 'c', 'crm', '1'
             license_grant | source, number, product, bought, suffixed  | 's', 'g', 'p', 1, TRUE
+            grant_lock    | source, grant_number                       | 's', 'g'
             revocation    | source, grant_number, product, report      | 's', 'g', 'p', 'ALWAYS'
             license_unit  | grant_id, n, state                         | 1, 1, 'ACTIVE'
             event_grant   | event_row, source, grant_number            | 1, 's', 'g'

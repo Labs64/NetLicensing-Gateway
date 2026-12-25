@@ -10,8 +10,11 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 import javax.sql.DataSource;
 
@@ -95,6 +98,43 @@ abstract class LedgerTest {
         buy(3);
 
         assertThat(ledger.owed(grant())).isEqualTo(2);
+    }
+
+    @Test
+    void aRefundWrittenWhileItsOrderIsSyncedIsNotForgotten() throws Exception {
+        overlapping(() -> refund("r1", 1), () -> {
+            buy(3);
+            final Grant grant = grant();
+            for (int n = 1; n <= 3; n++) {
+                ledger.unitCreated(grant, n);
+            }
+            ledger.synced(grant);
+        });
+
+        assertThat(due()).hasSize(1);
+        assertThat(ledger.owed(grant())).isEqualTo(2);
+    }
+
+    @Test
+    void anOrderWrittenWhileItsRefundArrivesIsReduced() throws Exception {
+        overlapping(() -> buy(3), () -> refund("r1", 1));
+
+        assertThat(due()).hasSize(1);
+        assertThat(ledger.owed(grant())).isEqualTo(2);
+    }
+
+    @Test
+    void theExcessIsReportedWhenTheRefundOverlapsItsOrder() throws Exception {
+        overlapping(() -> refund("r1", 5), () -> buy(3));
+
+        assertThat(ledger.problems()).hasSize(1);
+    }
+
+    @Test
+    void theExcessIsReportedWhenTheOrderOverlapsItsRefund() throws Exception {
+        overlapping(() -> buy(3), () -> refund("r1", 5));
+
+        assertThat(ledger.problems()).hasSize(1);
     }
 
     @Test
@@ -218,8 +258,8 @@ abstract class LedgerTest {
             throw new IllegalStateException("unmapped product");
         })).hasMessage("unmapped product");
 
-        for (final String table : List.of("customer", "customer_link", "claim", "license_grant", "revocation",
-                "event_grant", "problem")) {
+        for (final String table : List.of("customer", "customer_link", "claim", "license_grant", "grant_lock",
+                "revocation", "event_grant", "problem")) {
             assertThat(count(table)).as(table).isZero();
         }
     }
@@ -523,6 +563,36 @@ abstract class LedgerTest {
     }
 
     @Test
+    void aPropertyChangedDuringASyncIsNotForgotten() {
+        ledger.customer("s", "P1", "c1", null, Map.of("a", "1"));
+        buy(1);
+        customerIsSynced();
+        final Grant grant = grant();
+        ledger.unitCreated(grant, 1);
+        ledger.setProperty("s", "c1", "a", "2");
+
+        ledger.synced(grant);
+        assertThat(due()).hasSize(1);
+
+        customerIsSynced();
+        ledger.synced(grant);
+        assertThat(due()).isEmpty();
+    }
+
+    @Test
+    void aPropertyWrittenWhileASyncEndsIsNotForgotten() throws Exception {
+        ledger.customer("s", "P1", "c1", null, Map.of("a", "1"));
+        buy(1);
+        customerIsSynced();
+        final Grant grant = grant();
+        ledger.unitCreated(grant, 1);
+
+        overlapping(() -> ledger.setProperty("s", "c1", "a", "2"), () -> ledger.synced(grant));
+
+        assertThat(due()).hasSize(1);
+    }
+
+    @Test
     void aPurchaseDuringASyncIsNotForgotten() {
         buy(1);
         final Grant grant = grant();
@@ -618,6 +688,42 @@ abstract class LedgerTest {
         assertThat(changes()).hasSize(1);
     }
 
+    // e-mail addresses
+
+    @Test
+    void anAddressInAnyFieldOfAChangeIsMasked() {
+        final String address = "jane@x.test";
+        ledger.link(address, address, "crm", address);
+        ledger.link(address, address, "erp", "77");
+        ledger.grant(new GrantRequest(address, address, address, address, address, Map.of(), 1, true));
+        ledger.unitCreated(grant(), 1);
+        ledger.unitDeactivated(grant(), 1, "asked by " + address);
+
+        assertThat(changes()).hasSize(2).allSatisfy(change -> assertThat(change)
+                .containsEntry("source", "***").containsEntry("customer", "***").containsEntry("license", "***")
+                .containsEntry("product", "***").containsEntry("template", "***")
+                .containsEntry("customerIds", Map.of("erp", "77")));
+        assertThat(changes().getLast()).containsEntry("reason", "***");
+        // orders the deliveries of one license, so it has to tell licenses apart
+        assertThat(jdbc.sql("SELECT DISTINCT license FROM change_log").query(String.class).single())
+                .isEqualTo("jane@x.test-1");
+    }
+
+    @Test
+    void anAddressInAnyFieldOfAProblemIsMasked() {
+        final String address = "jane@x.test";
+        ledger.report(new Problem("k:" + address, address, address, address, "asked by " + address), true);
+
+        assertThat(jdbc.sql("SELECT kind, source, reference, reason FROM problem").query().singleRow().values())
+                .containsOnly("***");
+        assertThat(ledger.problems()).containsExactly(new Problem("k:" + address, "***", "***", "***", "***"));
+        assertThat(changes()).singleElement().satisfies(change -> assertThat(change)
+                .containsEntry("source", "***").containsEntry("reference", "***").containsEntry("reason", "***"));
+
+        ledger.resolve("k:" + address);
+        assertThat(ledger.problems()).isEmpty();
+    }
+
     private static GrantRequest purchase(final int bought) {
         return new GrantRequest("s", GRANT, "c1", "a", "E1", Map.of("p", "v"), bought, true);
     }
@@ -679,6 +785,26 @@ abstract class LedgerTest {
 
     private int count(final String table) {
         return jdbc.sql("SELECT COUNT(*) FROM " + table).query(Integer.class).single();
+    }
+
+    /** Runs the second while the transaction of the first is open. If it has to wait, it ends after the first. */
+    private void overlapping(final Runnable first, final Runnable second) throws Exception {
+        try (var pool = Executors.newSingleThreadExecutor()) {
+            final Future<?> running = new TransactionTemplate(new DataSourceTransactionManager(dataSource))
+                    .execute(status -> {
+                        first.run();
+                        final Future<?> other = pool.submit(second);
+                        try {
+                            other.get(500, TimeUnit.MILLISECONDS);
+                        } catch (final TimeoutException e) {
+                            // it waits for this transaction
+                        } catch (final InterruptedException | ExecutionException e) {
+                            throw new IllegalStateException(e);
+                        }
+                        return other;
+                    });
+            running.get();
+        }
     }
 
     private interface Attempt {
