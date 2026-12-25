@@ -922,6 +922,22 @@ abstract class LedgerTest {
         assertThat(output.getAll().lines().filter(line -> line.contains("ERROR"))).hasSize(2);
     }
 
+    /** The operator has seen the reason of the problem as it was read. */
+    @Test
+    void onlyTheReasonThatWasSeenIsDismissed() {
+        ledger.report(new Problem("sync:s:o1", "sync", "s", "o1", "Timeout"), true);
+        final Problem seen = ledger.problems().getFirst();
+        final Problem other = new Problem("sync:s:o1", "sync", "s", "o1", "owner of the license is not certain");
+        ledger.report(other, true);
+
+        assertThat(ledger.dismiss(seen)).isFalse();
+        assertThat(ledger.problems()).containsExactly(other);
+
+        assertThat(ledger.dismiss(other)).isTrue();
+        assertThat(ledger.problems()).isEmpty();
+        assertThat(ledger.dismiss(other)).as("dismissed already").isFalse();
+    }
+
     // events that cause a problem again after it was dismissed; the worker repeats none of these by itself
 
     @Test

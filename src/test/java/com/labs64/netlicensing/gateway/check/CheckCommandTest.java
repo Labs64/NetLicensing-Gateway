@@ -8,6 +8,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
+import java.util.List;
 import java.util.Map;
 
 import javax.sql.DataSource;
@@ -213,7 +214,7 @@ class CheckCommandTest {
     @ParameterizedTest
     @ValueSource(strings = { "chargeback-created", "subscription-ended" })
     void anEventThatNeedsTheMappedProductsSaysSo(final String sample) {
-        final String hint = "Without --products no product is mapped";
+        final String hint = "needs the list of mapped products, which is empty here";
         final String file = "samples/billing/" + sample + ".json";
 
         assertThat(check("check", BILLING, file)).isZero();
@@ -225,6 +226,35 @@ class CheckCommandTest {
 
         assertThat(check("check", FASTSPRING, "samples/fastspring/chargeback-created.json")).isEqualTo(1);
         assertThat(output()).contains("Failed: nothing to deactivate", hint);
+    }
+
+    @Test
+    void otherFailuresAndEventsWithNothingToDoSayNothingAboutProducts(@TempDir final Path directory)
+            throws Exception {
+        final Path mapping = Files.writeString(directory.resolve("m.yaml"), """
+                source: m
+                verify: { type: token, header: X-T }
+                events: { id: event.id, type: event.type }
+                on:
+                  nothing:
+                    - claim: { key: '"k"', by: event.id, as: mine }
+                  failing:
+                    - license.create: { licensee: '"c"', number: '"n"', product: '"p"', quantity: '0' }
+                  unrelated:
+                    - forEach: event.items
+                      as: item
+                      requireMatch: true
+                      do: [ { license.deactivate: { number: item } } ]
+                """);
+
+        for (final String type : List.of("nothing", "failing", "unrelated")) {
+            check("check", mapping.toString(), Files.writeString(directory.resolve(type + ".json"),
+                    "{\"id\": \"e1\", \"type\": \"" + type + "\", \"items\": []}").toString());
+        }
+
+        assertThat(output()).contains("  no purchase or refund\n",
+                "Failed: quantity must be a whole number", "Failed: nothing to deactivate")
+                .doesNotContain("products");
     }
 
     @Test

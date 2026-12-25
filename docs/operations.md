@@ -23,7 +23,7 @@ docker exec <container> java -jar gateway.jar ops status
 |---|---|
 | 0 | Done; for `status`: nothing needs attention |
 | 1 | Nothing found or done, wrong use, or the command failed |
-| 2 | The Gateway is not running here |
+| 2 | The Gateway is not running here, or gave no complete answer within 30 seconds |
 | 3 | `status` only: something needs attention |
 
 - An `<id>` is an event id, or `<change id>/<target>` for a delivery. An event id stands for all events that have it. If
@@ -36,9 +36,11 @@ docker exec <container> java -jar gateway.jar ops status
   license. It gets 7 more days.
 - `dismiss` takes a failed event, one whose source is gone or that the database keeps refusing, a failed delivery, or
   the reference of any other problem in `status`, such as a refund with `purchase not found`. It changes no license, nor
-  what the Gateway knows about purchases and refunds. A dismissed event is never applied. Another kind of problem is
-  reported again if it is solved and comes back, if its reason changes, or if another event causes it, such as one more
-  refund that exceeds the purchase.
+  what the Gateway knows about purchases and refunds. A dismissed event is never applied.
+- Another kind of problem is reported again if it is solved and comes back, or if its reason changes. What the Gateway
+  keeps trying or checking by itself, a sync that fails again and again or a refund that waits for its purchase, stays
+  quiet while the reason is the same. Anything else is also reported again when another event causes it, such as one
+  more refund that exceeds the purchase.
 
 The commands use the Unix socket `/tmp/gateway.sock`, which only the user of the Gateway can open. Set
 `GATEWAY_OPS_SOCKET` in the container to move it. If it cannot be created, for example because `/tmp` is read-only, the

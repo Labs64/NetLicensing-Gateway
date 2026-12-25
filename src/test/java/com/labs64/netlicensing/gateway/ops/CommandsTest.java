@@ -536,6 +536,24 @@ abstract class CommandsTest {
         assertThat(nlic.activeLicenses()).isEmpty();
     }
 
+    @Test
+    void aProblemWhoseReasonChangesMeanwhileIsNotDismissed() {
+        ledger = new Ledger(database) {
+            @Override
+            public List<Problem> problemsAbout(final String reference) {
+                final List<Problem> seen = super.problemsAbout(reference);
+                report(new Problem("sync:s:o1", "sync", "s", "o1", "another reason"), false);
+                return seen;
+            }
+        };
+        ledger.report(new Problem("sync:s:o1", "sync", "s", "o1", "Timeout"), false);
+
+        assertThat(run("dismiss", "o1")).isEqualTo(1);
+
+        assertThat(output).contains("sync s/o1: Timeout: not dismissed").doesNotContain("No license");
+        assertThat(ledger.problems()).extracting(Problem::reason).containsExactly("another reason");
+    }
+
     // buyer data
 
     @Test

@@ -38,7 +38,8 @@ import tools.jackson.databind.json.JsonMapper;
 
 /**
  * Runs the commands that come through a Unix socket, which only the user of the Gateway can open. A connection carries
- * one request, a line with a JSON array of arguments, and its answer: the exit code on the first line, then the text.
+ * one request, a line with a JSON array of arguments, and its answer: a line with the exit code and the length of the
+ * text in bytes, so that a cut-off answer is noticed, then the text.
  * Spring starts it when the database is ready, and stops it before the database closes.
  */
 @Component
@@ -62,8 +63,12 @@ public class OpsServer implements SmartLifecycle {
     private List<Thread> threads = List.of();
 
     @Autowired
-    public OpsServer(final Commands commands, @Value("${gateway.ops-socket}") final Path socket) {
-        this(commands::run, socket, PATIENCE);
+    public OpsServer(final Commands commands, @Value("${gateway.ops-socket}") final String socket) {
+        this(commands::run, OpsClient.socket(socket), PATIENCE);
+    }
+
+    Path socket() {
+        return socket;
     }
 
     /** @param patience how long a client may take to send its request, and to read the answer */
@@ -181,7 +186,7 @@ public class OpsServer implements SmartLifecycle {
                 return;
             }
             key.interestOps(SelectionKey.OP_WRITE);
-            write(client, key, isComplete(request) ? run(request) : "1\nThe request is too large\n");
+            write(client, key, isComplete(request) ? run(request) : answer(1, "The request is too large\n"));
         }
     }
 
@@ -217,17 +222,21 @@ public class OpsServer implements SmartLifecycle {
         return request.position() > 0 && request.get(request.position() - 1) == '\n';
     }
 
+    private static String answer(final int code, final String text) {
+        return code + " " + text.getBytes(UTF_8).length + "\n" + text;
+    }
+
     private String run(final ByteBuffer request) {
         final ByteArrayOutputStream text = new ByteArrayOutputStream();
         try {
             final PrintStream out = new PrintStream(text, false, UTF_8);
             final int code = commands.applyAsInt(json.readValue(UTF_8.decode(request.flip()).toString(), ARGS), out);
             out.flush();
-            return code + "\n" + text.toString(UTF_8);
+            return answer(code, text.toString(UTF_8));
         } catch (final Throwable e) {
             // the message may hold anything
             LOG.warn("An operator command failed: {}", e.getClass().getSimpleName());
-            return "1\nThe command failed\n";
+            return answer(1, "The command failed\n");
         }
     }
 }

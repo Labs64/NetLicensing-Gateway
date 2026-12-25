@@ -8,11 +8,11 @@ import java.nio.file.Path;
 import java.time.Instant;
 import java.util.AbstractMap;
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.BooleanSupplier;
 
 import javax.sql.DataSource;
 
@@ -60,7 +60,7 @@ public final class CheckCommand {
     private static final String USAGE = "Usage: check <mapping.yaml> <sample> [--products id=template,...] "
             + "[--existing number,...] [--target <target.yaml>]";
     private static final String NO_PRODUCTS =
-            "Without --products no product is mapped, but this event may need the mapped products.";
+            "This event needs the list of mapped products, which is empty here. Name them with --products.";
 
     private static final TypeReference<Map<String, Object>> FIELDS = new TypeReference<>() {
     };
@@ -99,12 +99,7 @@ public final class CheckCommand {
             return run(Path.of(args[1]), Path.of(args[2]), products, existing, target, out, now);
         } catch (final IOException e) {
             out.println("Cannot read " + e.getMessage());
-        } catch (final EventFailedException e) {
-            out.println("Failed: " + e.getMessage());
-            if (products == null) {
-                out.println(NO_PRODUCTS);
-            }
-        } catch (final MappingException | IllegalArgumentException e) {
+        } catch (final EventFailedException | MappingException | IllegalArgumentException e) {
             out.println("Failed: " + e.getMessage());
         } finally {
             log.setLevel(level);
@@ -117,10 +112,8 @@ public final class CheckCommand {
         final Mapping mapping = new MappingLoader().load(Files.readString(file), file.getFileName().toString());
         final TargetFile target = targetFile == null ? null
                 : new TargetLoader().load(Files.readString(targetFile), targetFile.getFileName().toString());
-        final EventSource source = new YamlEventSource(new SourceRuntime(mapping, "unused",
-                new Account("unused", "unused"), "PRODUCT",
-                products == null ? anyProduct() : SourceRegistry.parseProducts(mapping.source(), products), Set.of(),
-                false), new RequestVerifier(), new EventParser(), new MappingRunner());
+        final EventSource source = source(mapping,
+                products == null ? anyProduct(Map.of()) : SourceRegistry.parseProducts(mapping.source(), products));
         final DataSource database = database();
         final Ledger ledger = new Ledger(database);
         final TransactionTemplate transaction =
@@ -135,8 +128,15 @@ public final class CheckCommand {
                     + (event.skip() ? " (skipped)" : handled ? "" : " (ignored: no rule)"));
             if (!event.skip() && handled) {
                 final long number = ++row;
-                transaction.executeWithoutResult(status -> source.apply(event, ledger.forEvent(number)));
-                printGrants(ledger.ofEvent(number), products != null, out);
+                final BooleanSupplier needsProducts = () -> products == null
+                        && findsSomethingWithAProduct(mapping, event, ledger, number, transaction);
+                try {
+                    transaction.executeWithoutResult(status -> source.apply(event, ledger.forEvent(number)));
+                } catch (final EventFailedException e) {
+                    throw needsProducts.getAsBoolean()
+                            ? new EventFailedException(e.getMessage() + ". " + NO_PRODUCTS) : e;
+                }
+                printGrants(ledger.ofEvent(number), needsProducts, out);
                 sync(ledger, sync, licensing, now);
                 if (target != null) {
                     failures.addAll(printMessages(target, database, out));
@@ -152,10 +152,24 @@ public final class CheckCommand {
         return failures.isEmpty() ? 0 : 1;
     }
 
-    private static void printGrants(final List<GrantReport> grants, final boolean productsKnown,
+    /** Applies an event that has found nothing to do again, with a product in the list, and leaves nothing behind. */
+    private static boolean findsSomethingWithAProduct(final Mapping mapping, final Event event, final Ledger ledger,
+            final long number, final TransactionTemplate transaction) {
+        return Boolean.TRUE.equals(transaction.execute(status -> {
+            status.setRollbackOnly();
+            try {
+                source(mapping, anyProduct(Map.of("?", "?"))).apply(event, ledger.forEvent(number));
+                return !ledger.ofEvent(number).isEmpty();
+            } catch (final EventFailedException e) {
+                return false;
+            }
+        }));
+    }
+
+    private static void printGrants(final List<GrantReport> grants, final BooleanSupplier needsProducts,
             final PrintStream out) {
         if (grants.isEmpty()) {
-            out.println("  no purchase or refund" + (productsKnown ? "" : ". " + NO_PRODUCTS));
+            out.println("  no purchase or refund" + (needsProducts.getAsBoolean() ? ". " + NO_PRODUCTS : ""));
         }
         for (final GrantReport report : grants) {
             final Grant grant = report.grant();
@@ -221,13 +235,22 @@ public final class CheckCommand {
         return database;
     }
 
+    private static EventSource source(final Mapping mapping, final Map<String, String> products) {
+        return new YamlEventSource(new SourceRuntime(mapping, "unused", new Account("unused", "unused"), "PRODUCT",
+                products, Set.of(), false), new RequestVerifier(), new EventParser(), new MappingRunner());
+    }
+
     private static Accounts accounts(final String source) {
         return new Accounts(new GatewayProperties(new GatewayProperties.Netlicensing("unused", "unused"), null,
                 Map.of(source, new GatewayProperties.Source("unused", null, null, null, null, null, null)), null));
     }
 
-    /** Without a product map, every product counts as mapped. */
-    private static Map<String, String> anyProduct() {
+    /**
+     * Without a product map, every product counts as mapped.
+     *
+     * @param listed what the list of mapped products shows
+     */
+    private static Map<String, String> anyProduct(final Map<String, String> listed) {
         return new AbstractMap<>() {
             @Override
             public String get(final Object key) {
@@ -236,7 +259,7 @@ public final class CheckCommand {
 
             @Override
             public Set<Entry<String, String>> entrySet() {
-                return new LinkedHashMap<String, String>().entrySet();
+                return listed.entrySet();
             }
         };
     }

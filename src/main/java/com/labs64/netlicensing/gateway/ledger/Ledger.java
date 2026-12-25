@@ -591,9 +591,13 @@ public class Ledger implements LedgerWriter {
     /**
      * Stops reporting the problem until it is solved and comes back, its reason changes, or another event causes it,
      * see {@link #reportAnew}.
+     *
+     * @return false if it is gone, dismissed already, or has another reason by now, which nobody has seen
      */
-    public void dismiss(final Problem problem) {
-        jdbc.sql("UPDATE problem SET dismissed = TRUE WHERE problem_key = ?").param(problem.key()).update();
+    public boolean dismiss(final Problem problem) {
+        return jdbc.sql("""
+                UPDATE problem SET dismissed = TRUE WHERE problem_key = ? AND reason = ? AND NOT dismissed
+                """).params(problem.key(), problem.reason()).update() == 1;
     }
 
     /** How many problems of each kind are not dismissed. */

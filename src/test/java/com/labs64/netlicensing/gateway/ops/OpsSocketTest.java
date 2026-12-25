@@ -32,6 +32,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
@@ -40,6 +41,7 @@ import org.springframework.boot.test.system.OutputCaptureExtension;
 class OpsSocketTest {
 
     private static final Duration PATIENCE = Duration.ofMillis(300);
+    private static final Duration LONG = Duration.ofSeconds(30);
 
     @TempDir
     private Path dir;
@@ -70,7 +72,7 @@ class OpsSocketTest {
 
     private int run(final String... args) {
         final ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-        final int code = OpsClient.run(List.of(args), socket(), new PrintStream(bytes, true, UTF_8));
+        final int code = OpsClient.run(List.of(args), socket(), LONG, new PrintStream(bytes, true, UTF_8));
         output = bytes.toString(UTF_8);
         return code;
     }
@@ -98,10 +100,10 @@ class OpsSocketTest {
     }
 
     @Test
-    void theAnswerIsTheExitCodeAndThenTheText() throws IOException {
+    void theAnswerIsTheExitCodeAndTheLengthThenTheText() throws IOException {
         server(OpsSocketTest::echo);
 
-        assertThat(send("[\"a\",\"b\"]\n".getBytes(UTF_8))).isEqualTo("2\na\nb\n");
+        assertThat(send("[\"a\",\"b\"]\n".getBytes(UTF_8))).isEqualTo("2 4\na\nb\n");
     }
 
     @Test
@@ -145,13 +147,23 @@ class OpsSocketTest {
         assertThat(Files.exists(socket(), LinkOption.NOFOLLOW_LINKS)).isTrue();
     }
 
-    @Test
-    void aGatewayThatEndsDuringTheCommandIsNotTakenForSuccess() throws Exception {
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '"', textBlock = """
+            ""                    | The Gateway gave no complete answer
+            "0"                   | The Gateway gave no complete answer
+            "0 9\nhalf of"        | The Gateway gave no complete answer
+            "0\nold answer\n"     | is not a Gateway of this version
+            "HTTP/1.1 400\r\n"    | is not a Gateway of this version
+            "0 99999999999\nx"    | is not a Gateway of this version
+            "a line without end " | is not a Gateway of this version
+            """)
+    void anAnswerThatIsNotCompleteOrNotFromAGatewayIsNotTakenForSuccess(final String answer, final String message)
+            throws Exception {
         try (ServerSocketChannel server = ServerSocketChannel.open(StandardProtocolFamily.UNIX)
                 .bind(UnixDomainSocketAddress.of(socket()))) {
-            final CompletableFuture<Void> closing = CompletableFuture.runAsync(() -> {
-                try {
-                    server.accept().close();
+            final CompletableFuture<Void> answering = CompletableFuture.runAsync(() -> {
+                try (SocketChannel client = server.accept()) {
+                    client.write(UTF_8.encode(answer.translateEscapes()));
                 } catch (final IOException e) {
                     throw new IllegalStateException(e);
                 }
@@ -159,8 +171,23 @@ class OpsSocketTest {
 
             assertThat(run("status")).isEqualTo(2);
 
-            closing.get(10, TimeUnit.SECONDS);
-            assertThat(output).isEqualTo("The Gateway did not answer\n");
+            answering.get(10, TimeUnit.SECONDS);
+            assertThat(output).contains(message).doesNotContain("half", "old answer");
+        }
+    }
+
+    @Test
+    void theClientDoesNotWaitForAHungGatewayForEver() throws IOException {
+        // it accepts connections, as the system does that, but never answers
+        try (ServerSocketChannel server = ServerSocketChannel.open(StandardProtocolFamily.UNIX)
+                .bind(UnixDomainSocketAddress.of(socket()))) {
+            final ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+
+            assertThat(OpsClient.run(List.of("status"), socket(), PATIENCE, new PrintStream(bytes, true, UTF_8)))
+                    .isEqualTo(2);
+
+            assertThat(bytes.toString(UTF_8)).startsWith("The Gateway did not answer in time");
+            assertThat(server.isOpen()).isTrue();
         }
     }
 
@@ -235,7 +262,7 @@ class OpsSocketTest {
     void whatIsNoRequestIsAFailedCommand(final String request) throws IOException {
         server((args, out) -> args.stream().mapToInt(String::length).sum());
 
-        assertThat(send((request + "\n").getBytes(UTF_8))).isEqualTo("1\nThe command failed\n");
+        assertThat(send((request + "\n").getBytes(UTF_8))).isEqualTo("1 19\nThe command failed\n");
         assertThat(run("abc")).isEqualTo(3);
     }
 
@@ -244,9 +271,9 @@ class OpsSocketTest {
         server(OpsSocketTest::echo);
         final String longest = "[\"" + "x".repeat(64 * 1024 - 4) + "\"]";
 
-        assertThat(send((longest + "\n").getBytes(UTF_8))).startsWith("1\nxxx");
+        assertThat(send((longest + "\n").getBytes(UTF_8))).startsWith("1 65533\nxxx");
         assertThat(send(("[\"x" + longest.substring(2) + "\n").getBytes(UTF_8)))
-                .isEqualTo("1\nThe request is too large\n");
+                .isEqualTo("1 25\nThe request is too large\n");
     }
 
     @Test
@@ -289,7 +316,7 @@ class OpsSocketTest {
         });
         final List<CompletableFuture<Integer>> clients = new ArrayList<>();
         for (int n = 0; n < 6; n++) {
-            clients.add(CompletableFuture.supplyAsync(() -> OpsClient.run(List.of("a"), socket(),
+            clients.add(CompletableFuture.supplyAsync(() -> OpsClient.run(List.of("a"), socket(), LONG,
                     new PrintStream(new ByteArrayOutputStream(), true, UTF_8)), Thread::startVirtualThread));
         }
         await().until(() -> running.size() == 4);
@@ -313,5 +340,16 @@ class OpsSocketTest {
     void clientAndServerHaveTheSameDefault() throws IOException {
         assertThat(Files.readString(Path.of("src/main/resources/application.yml")))
                 .contains("ops-socket: ${GATEWAY_OPS_SOCKET:" + OpsClient.DEFAULT_SOCKET + "}");
+    }
+
+    /** A line without a value in an env file sets a variable to nothing. */
+    @ParameterizedTest
+    @ValueSource(strings = { "", " " })
+    void aBlankSocketMeansTheDefaultOnBothSides(final String blank) {
+        assertThat(OpsClient.socket(blank)).isEqualTo(OpsClient.socket(null))
+                .isEqualTo(Path.of(OpsClient.DEFAULT_SOCKET));
+        assertThat(OpsClient.socket("/x/y.sock")).isEqualTo(Path.of("/x/y.sock"));
+
+        assertThat(new OpsServer(new Commands(null, null, null), blank).socket()).isEqualTo(Path.of(OpsClient.DEFAULT_SOCKET));
     }
 }

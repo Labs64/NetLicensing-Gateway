@@ -273,8 +273,11 @@ public class Commands {
                 // they are settled with what they are about
                 .filter(problem -> !"event".equals(problem.kind()) && !"delivery".equals(problem.kind()))
                 .forEach(problem -> {
-                    ledger.dismiss(problem);
-                    done.add(describe(problem));
+                    if (ledger.dismiss(problem)) {
+                        done.add(describe(problem));
+                    } else {
+                        refused.add(describe(problem) + ": not dismissed, it has just changed. Look at status again.");
+                    }
                 });
         if (done.isEmpty() && refused.isEmpty()) {
             return unknown(id, out);

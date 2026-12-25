@@ -15,6 +15,8 @@ CREATE TABLE event (
 
 -- the worker looks for new events all the time, and events are never deleted
 CREATE INDEX event_by_state ON event (state, id);
+-- operators name an event by its id alone
+CREATE INDEX event_by_event_id ON event (event_id);
 
 -- New events that a lock or an error of the database keeps getting in the way of. Not part of the event, whose row may
 -- be what is locked.

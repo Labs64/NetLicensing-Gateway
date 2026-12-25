@@ -2,9 +2,16 @@ package com.labs64.netlicensing.gateway;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.sql.Connection;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.util.ArrayList;
+import java.util.List;
+
 import javax.sql.DataSource;
 
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -12,13 +19,15 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 /** The migration gives both databases the same tables and the same unique keys. */
 abstract class SchemaTest {
 
+    private DataSource database;
     private JdbcClient jdbc;
 
     abstract DataSource database();
 
     @BeforeEach
     void migrate() {
-        jdbc = JdbcClient.create(database());
+        database = database();
+        jdbc = JdbcClient.create(database);
     }
 
     @ParameterizedTest
@@ -44,5 +53,20 @@ abstract class SchemaTest {
 
         assertThat(jdbc.sql(insert).update()).isEqualTo(1);
         assertThat(jdbc.sql(insert).update()).isZero();
+    }
+
+    /** Commands look events up by their id, whatever the source. */
+    @Test
+    void eventsCanBeFoundByTheirIdWithoutAScan() throws SQLException {
+        final List<String> first = new ArrayList<>();
+        try (Connection connection = database.getConnection();
+                ResultSet index = connection.getMetaData().getIndexInfo(null, null, "event", false, true)) {
+            while (index.next()) {
+                if (index.getInt("ORDINAL_POSITION") == 1) {
+                    first.add(index.getString("COLUMN_NAME"));
+                }
+            }
+        }
+        assertThat(first).contains("event_id");
     }
 }
