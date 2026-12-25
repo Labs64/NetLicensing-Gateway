@@ -13,11 +13,22 @@ editors validation; add this first line to a file:
 | Key | Value |
 |---|---|
 | `source` | Name, served at `/webhooks/<source>`; lower-case letters, digits, hyphens |
-| `verify` | `{ type: hmac-sha256, header: H, encoding: base64 or hex }` or `{ type: token, header: H }` |
+| `verify` | `{ type: hmac-sha256, header: H, encoding: base64 or hex }`, `{ type: token, header: H }` or `{ type: standard-webhooks }`, see [Verification](#verification) |
 | `input` | `json` (default) or `form` (all values are text) |
 | `events` | `id`, `type`, optional `each` (list of events, from `body`) and `skip` |
 | `ack` | Accepted with a warning, but has no effect since 3.1 |
 | `on` | Event type to list of steps. Other types are acknowledged and ignored |
+
+## Verification
+
+| `type` | The request carries |
+|---|---|
+| `hmac-sha256` | In `header`, the HMAC-SHA256 of the body with the source's secret, in `encoding` |
+| `token` | In `header`, the secret itself |
+| `standard-webhooks` | The headers `webhook-id`, `webhook-timestamp` and `webhook-signature` of [Standard Webhooks](https://www.standardwebhooks.com). Their names are fixed, so the mapping gives no `header` |
+
+For `standard-webhooks`, a secret that starts with `whsec_` is base64 after that prefix; any other is used as text. A
+timestamp more than 5 minutes before or after the Gateway's clock is rejected, and the log says so.
 
 ## Expressions
 
@@ -78,6 +89,53 @@ licensed and the renewal is not.
 - Time-volume templates get `startDate=now`.
 - The steps of an event are one transaction: an event that fails leaves nothing behind.
 - Never build a number from personal data: numbers are logged.
+
+## Generic shop and billing
+
+Two shipped sources, `shop` and `billing`, take JSON in the format below, from a system that can produce it or from a
+tool such as n8n in between. Both verify with `standard-webhooks`. A source is off until its secret is set:
+
+| `shop` | `billing` | Value |
+|---|---|---|
+| `SHOP_SECRET` | `BILLING_SECRET` | Signing secret |
+| `SHOP_PRODUCT_NUMBER` | `BILLING_PRODUCT_NUMBER` | NetLicensing product |
+| `SHOP_PRODUCTS` | `BILLING_PRODUCTS` | `product=template,...` |
+| `SHOP_IGNORED_PRODUCTS` | `BILLING_IGNORED_PRODUCTS` | Products that get no license |
+
+For another verification or format, copy the mapping and change its `source`.
+
+```json
+{
+  "id": "evt-1",
+  "type": "charge.paid",
+  "customer": { "id": "acc-1", "email": "jane@example.com", "links": [{ "system": "mycrm", "id": "crm-77" }] },
+  "subscription": { "id": "sub-1", "period": "2026-12" },
+  "charge": { "id": "ch-1", "items": [{ "product": "pro-monthly", "quantity": 2 }] }
+}
+```
+
+`shop` has `order` where `billing` has `charge`, and no `subscription`. All ids, products and `period` are texts.
+`quantity` is a number from 1 to 1000. List each product once.
+
+| Source | `type` | Besides `id` and `type` | Effect |
+|---|---|---|---|
+| `shop` | `order.paid` | `customer`, `order` with `items` | Licenses `<order id>-<product>-<n>` for each item |
+| `shop` | `order.refunded` | `order.id`, `refund.id`, optional `order.items` | Take back the listed quantities, or the whole order if no items are listed |
+| `billing` | `charge.paid` | `customer`, `charge` with `items`, optional `subscription` | Licenses `<charge id>-<product>-<n>`, once per subscription period |
+| `billing` | `charge.refunded` | `charge.id`, `refund.id`, optional `charge.items` | As for the shop |
+| `billing` | `chargeback.created` | `charge.id` | Take back the whole charge |
+| `billing` | `subscription.ended` | `charge.id` | For an immediate end: take back that charge. An end of the period needs no event |
+
+- `customer.email` and `customer.links` are optional.
+- `subscription.period` is any text that is the same for all charges of one period, and differs for the next. A charge
+  without `subscription`, or without its `period`, is a one-time purchase.
+- A second charge in a period creates no license. Its refund changes nothing and is not reported.
+- `refund.id` makes a repeated refund harmless.
+- `id` identifies the event, together with `type`. Send the same one when you send an event again.
+- Order and charge ids must not be made up of another id plus `-` and a product: order `o` with product `a-1` and order
+  `o-a` with product `1` would both be `o-a-1`.
+
+Samples are in `samples/shop/` and `samples/billing/`.
 
 ## Try a mapping
 

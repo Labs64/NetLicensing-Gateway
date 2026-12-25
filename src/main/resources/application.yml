@@ -56,3 +56,13 @@ gateway:
       secret: ${EXAMPLE_TOKEN:}
       product-number: ${EXAMPLE_PRODUCT_NUMBER:}
       products: ${EXAMPLE_PRODUCTS:}
+    shop:
+      secret: ${SHOP_SECRET:}
+      product-number: ${SHOP_PRODUCT_NUMBER:}
+      products: ${SHOP_PRODUCTS:}
+      ignored-products: ${SHOP_IGNORED_PRODUCTS:}
+    billing:
+      secret: ${BILLING_SECRET:}
+      product-number: ${BILLING_PRODUCT_NUMBER:}
+      products: ${BILLING_PRODUCTS:}
+      ignored-products: ${BILLING_IGNORED_PRODUCTS:}

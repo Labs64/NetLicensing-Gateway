@@ -42,7 +42,16 @@ class ShippedMappingsSchemaTest {
                 files++;
             }
         }
-        assertThat(files).isEqualTo(2);
+        assertThat(files).isEqualTo(4);
+    }
+
+    @Test
+    void standardWebhooksNamesNoHeaderAndNoEncoding() {
+        final String shop = SourceTestSupport.read("src/main/resources/sources/shop.yaml");
+
+        assertThat(errors(shop.replace("standard-webhooks }", "standard-webhooks, header: X }"))).isPositive();
+        assertThat(errors(shop.replace("standard-webhooks }", "standard-webhooks, encoding: hex }"))).isPositive();
+        assertThat(errors(shop.replace("standard-webhooks }", "token, header: X }"))).isZero();
     }
 
     @Test

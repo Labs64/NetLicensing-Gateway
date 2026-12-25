@@ -30,7 +30,7 @@ class DocsConsistencyTest {
             "(?<![\\w/.-])((?:src|local|samples|schema|docs|\\.claude|\\.github)/[\\w./-]*[\\w-])");
 
     private static final Pattern VARIABLE = Pattern.compile(
-            "\\b((?:NETLICENSING|FASTSPRING|EXAMPLE|GATEWAY)_[A-Z_]*[A-Z])\\b");
+            "\\b((?:NETLICENSING|FASTSPRING|EXAMPLE|SHOP|BILLING|GATEWAY)_[A-Z_]*[A-Z])\\b");
 
     private static String read(final String file) throws IOException {
         return Files.readString(Path.of(file));
@@ -94,7 +94,7 @@ class DocsConsistencyTest {
     void theLocalSandboxCannotBePointedAtARealAccount() throws IOException {
         // it carries publicly known secrets, so nothing about the account or the secrets may be overridable
         assertThat(read("docker-compose.yml"))
-                .doesNotContain("${NETLICENSING", "${FASTSPRING", "${EXAMPLE")
+                .doesNotContain("${NETLICENSING", "${FASTSPRING", "${EXAMPLE", "${SHOP", "${BILLING")
                 .contains("http://netlicensing:8080/core/v2/rest", "127.0.0.1:");
     }
 }

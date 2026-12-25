@@ -5,7 +5,6 @@ import java.util.function.UnaryOperator;
 
 import com.labs64.netlicensing.gateway.config.SourceRuntime;
 import com.labs64.netlicensing.gateway.ledger.LedgerWriter;
-import com.labs64.netlicensing.gateway.mapping.Verify;
 
 /** A source described by a mapping file. */
 public class YamlEventSource implements EventSource {
@@ -30,8 +29,7 @@ public class YamlEventSource implements EventSource {
 
     @Override
     public boolean verify(final byte[] body, final UnaryOperator<String> header) {
-        final Verify rule = source.mapping().verify();
-        return verifier.verify(rule, source.secret(), body, header.apply(rule.header()));
+        return verifier.verify(source.mapping().verify(), source.secret(), body, header);
     }
 
     @Override

@@ -1,0 +1,7 @@
+{
+  "id": "evt-1",
+  "type": "charge.paid",
+  "customer": { "id": "acc-1", "email": "jane@example.com", "links": [{ "system": "mycrm", "id": "crm-77" }] },
+  "subscription": { "id": "sub-1", "period": "2026-12" },
+  "charge": { "id": "ch-1", "items": [{ "product": "pro-monthly", "quantity": 2 }] }
+}

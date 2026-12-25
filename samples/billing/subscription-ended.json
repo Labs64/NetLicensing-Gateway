@@ -1,0 +1,6 @@
+{
+  "id": "evt-4",
+  "type": "subscription.ended",
+  "subscription": { "id": "sub-1" },
+  "charge": { "id": "ch-1" }
+}

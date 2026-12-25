@@ -1,0 +1,48 @@
+# Generic shop: send signed JSON in this format, directly or through a tool such as n8n.
+# The format is described in docs/mapping-format.md. A second shop is a copy with another source name.
+source: shop
+verify: { type: standard-webhooks }
+events:
+  id: event.id
+  type: event.type
+on:
+
+  order.paid:
+    - licensee.ensure:
+        number: event.customer.id
+        # "" + makes an e-mail address of another type fail the event instead of being left out
+        alias: 'has(event.customer.email) ? "" + event.customer.email : ""'
+    - forEach: 'has(event.customer.links) ? event.customer.links : []'
+      as: link
+      do:
+        - licensee.link: { number: event.customer.id, system: link.system, id: link.id }
+    - forEach: event.order.items
+      as: item
+      do:
+        - license.create:
+            licensee: event.customer.id
+            number: event.order.id + "-" + item.product
+            product: item.product
+            quantity: item.quantity
+
+  order.refunded:
+    # the listed items
+    - forEach: 'has(event.order.items) ? event.order.items : []'
+      as: item
+      do:
+        - license.deactivate:
+            number: event.order.id + "-" + item.product
+            product: item.product
+            units: item.quantity
+            reason: event.refund.id
+    # none listed: every unit of every mapped product of the order
+    - forEach: config.productIds
+      as: p
+      requireMatch: true
+      when: '!has(event.order.items) || size(event.order.items) == 0'
+      do:
+        - license.deactivate:
+            number: event.order.id + "-" + p
+            product: p
+            units: all
+            reason: event.refund.id

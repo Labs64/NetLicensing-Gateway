@@ -71,6 +71,27 @@ class SourceRegistryTest {
     }
 
     @Test
+    void aWhsecSecretThatIsNotBase64StopsStartupWithoutShowingIt() {
+        final String signed = "classpath*:sources/shop.yaml";
+        final GatewayProperties bad = new GatewayProperties(new GatewayProperties.Netlicensing("http://nlic", "key"),
+                null, Map.of("shop", source("whsec_not base64!", "P1")));
+
+        assertThatThrownBy(() -> new SourceRegistry(bad, signed)).hasMessageContaining("source 'shop'")
+                .hasMessageContaining("base64").satisfies(e -> assertThat(e.toString()).doesNotContain("whsec_not"));
+    }
+
+    @Test
+    void shippedShopAndBillingAreOffWhileTheirSecretIsBlank() {
+        final SourceRegistry registry = new SourceRegistry(new GatewayProperties(
+                new GatewayProperties.Netlicensing("http://nlic", "key"), null,
+                Map.of("shop", source("", ""), "billing", source("whsec_c2VjcmV0", "P1"))),
+                "classpath*:sources/*.yaml");
+
+        assertThat(registry.find("shop")).isEmpty();
+        assertThat(registry.find("billing")).isPresent();
+    }
+
+    @Test
     void externalDirOverridesBuiltin() {
         final SourceRuntime demo = new SourceRegistry(
                 properties("src/test/resources/mappings/external", "key", source("s", "P1")), BUILTIN)

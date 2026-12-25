@@ -1,0 +1,5 @@
+{
+  "id": "evt-3",
+  "type": "chargeback.created",
+  "charge": { "id": "ch-1" }
+}

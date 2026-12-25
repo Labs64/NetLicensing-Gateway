@@ -1,0 +1,81 @@
+# Generic billing: send signed JSON in this format, directly or through a tool such as n8n.
+# The format is described in docs/mapping-format.md. A second billing system is a copy with another source name.
+source: billing
+verify: { type: standard-webhooks }
+events:
+  id: event.id
+  type: event.type
+on:
+
+  # First purchase and renewal alike. A subscription gets licenses once per period: the first charge takes it.
+  # Without a subscription and its period, a charge is a one-time purchase.
+  charge.paid:
+    - claim:
+        key: event.subscription.id + "#" + event.subscription.period
+        by: event.charge.id
+        as: mine
+      when: has(event.subscription) && has(event.subscription.period)
+    - licensee.ensure:
+        number: event.customer.id
+        # "" + makes an e-mail address of another type fail the event instead of being left out
+        alias: 'has(event.customer.email) ? "" + event.customer.email : ""'
+    - forEach: 'has(event.customer.links) ? event.customer.links : []'
+      as: link
+      do:
+        - licensee.link: { number: event.customer.id, system: link.system, id: link.id }
+    - forEach: event.charge.items
+      as: item
+      when: mine || !(has(event.subscription) && has(event.subscription.period))
+      do:
+        - license.create:
+            licensee: event.customer.id
+            number: event.charge.id + "-" + item.product
+            product: item.product
+            quantity: item.quantity
+
+  # A charge that created no license, one in the middle of a period, can be refunded too: nothing is reported.
+  charge.refunded:
+    # the listed items
+    - forEach: 'has(event.charge.items) ? event.charge.items : []'
+      as: item
+      do:
+        - license.deactivate:
+            number: event.charge.id + "-" + item.product
+            product: item.product
+            units: item.quantity
+            reason: event.refund.id
+            onMissing: skip
+    # none listed: every unit of every mapped product of the charge
+    - forEach: config.productIds
+      as: p
+      when: '!has(event.charge.items) || size(event.charge.items) == 0'
+      do:
+        - license.deactivate:
+            number: event.charge.id + "-" + p
+            product: p
+            units: all
+            reason: event.refund.id
+            onMissing: skip
+
+  chargeback.created:
+    - forEach: config.productIds
+      as: p
+      do:
+        - license.deactivate:
+            number: event.charge.id + "-" + p
+            product: p
+            units: all
+            reason: '"chargeback"'
+            onMissing: skip
+
+  # Only for an end with immediate effect; an end of the period needs no event.
+  subscription.ended:
+    - forEach: config.productIds
+      as: p
+      do:
+        - license.deactivate:
+            number: event.charge.id + "-" + p
+            product: p
+            units: all
+            reason: '"ended"'
+            onMissing: skip

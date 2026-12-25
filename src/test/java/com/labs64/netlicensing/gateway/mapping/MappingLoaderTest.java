@@ -94,6 +94,24 @@ class MappingLoaderTest {
     }
 
     @Test
+    void standardWebhooksNamesNoHeader() {
+        final String yaml = """
+                source: demo
+                verify: { type: standard-webhooks }
+                events: { id: event.id, type: event.type }
+                on: {}
+                """;
+
+        assertThat(new MappingLoader().load(yaml, "demo.yaml").verify())
+                .isEqualTo(new Verify(VerifyType.STANDARD_WEBHOOKS, null, null));
+        for (final String field : List.of("header: X-Sig", "encoding: hex")) {
+            assertThatThrownBy(() -> new MappingLoader()
+                    .load(yaml.replace("standard-webhooks }", "standard-webhooks, " + field + " }"), "demo.yaml"))
+                    .hasMessageContaining("demo.yaml:2: unknown key in verify");
+        }
+    }
+
+    @Test
     void invalidExpressionNamesFileAndLine() {
         final String yaml = HEAD + "on:\n  buy:\n    - licensee.ensure: { number: 'event.(' }\n";
 

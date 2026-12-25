@@ -39,6 +39,13 @@ final class SourceTestSupport {
         return gateway.jdbc.sql("SELECT product FROM revocation").query(String.class).list();
     }
 
+    /** As {@code customer system id}. */
+    List<String> links() {
+        return gateway.jdbc.sql("""
+                SELECT customer_number || ' ' || system || ' ' || external_id FROM customer_link
+                """).query(String.class).list();
+    }
+
     List<String> problems() {
         return gateway.problems();
     }

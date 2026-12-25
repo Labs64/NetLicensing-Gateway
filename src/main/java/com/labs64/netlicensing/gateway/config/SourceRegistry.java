@@ -27,6 +27,8 @@ import com.labs64.netlicensing.gateway.licensing.Account;
 import com.labs64.netlicensing.gateway.mapping.Mapping;
 import com.labs64.netlicensing.gateway.mapping.MappingException;
 import com.labs64.netlicensing.gateway.mapping.MappingLoader;
+import com.labs64.netlicensing.gateway.mapping.VerifyType;
+import com.labs64.netlicensing.gateway.support.StandardWebhooks;
 
 /** Loads all mappings and holds those this deployment has a secret for. */
 @Component
@@ -77,11 +79,22 @@ public class SourceRegistry {
         final Account account = Accounts.account(source, global);
         require(name, "base-url", account.baseUrl());
         require(name, "api-key", account.apiKey());
+        if (mapping.verify().type() == VerifyType.STANDARD_WEBHOOKS) {
+            requireSigningKey(name, source.secret());
+        }
         final List<String> ignored = source.ignoredProducts() == null ? List.of() : source.ignoredProducts();
         return new SourceRuntime(mapping, source.secret(), account,
                 require(name, "product-number", source.productNumber()), parseProducts(name, source.products()),
                 Collections.unmodifiableSet(new LinkedHashSet<>(ignored)),
                 Boolean.TRUE.equals(source.acceptTestEvents()));
+    }
+
+    private static void requireSigningKey(final String source, final String secret) {
+        try {
+            StandardWebhooks.key(secret);
+        } catch (final IllegalArgumentException e) {
+            throw new MappingException("source '" + source + "': " + e.getMessage());
+        }
     }
 
     /** Parses {@code id=template,id=template}. */

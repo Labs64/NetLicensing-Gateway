@@ -48,6 +48,18 @@
             "type",
             "header"
           ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "const": "standard-webhooks"
+            }
+          },
+          "required": [
+            "type"
+          ]
         }
       ]
     },

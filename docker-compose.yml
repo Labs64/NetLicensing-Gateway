@@ -18,6 +18,14 @@ services:
       EXAMPLE_TOKEN: local-example-token
       EXAMPLE_PRODUCT_NUMBER: P001
       EXAMPLE_PRODUCTS: pro=E001
+      SHOP_SECRET: local-shop-secret
+      SHOP_PRODUCT_NUMBER: P001
+      SHOP_PRODUCTS: pro=E001
+      SHOP_IGNORED_PRODUCTS: ""
+      BILLING_SECRET: local-billing-secret
+      BILLING_PRODUCT_NUMBER: P001
+      BILLING_PRODUCTS: pro-monthly=E002
+      BILLING_IGNORED_PRODUCTS: ""
     depends_on:
       - netlicensing
 

@@ -70,8 +70,13 @@ public final class MappingLoader {
 
         private Verify verify(final Node node) {
             final Map<String, Node> fields = object(node, "verify", "type", "header", "encoding");
-            final VerifyType type = choice(required(fields, node, "type"),
-                    Map.of("hmac-sha256", VerifyType.HMAC_SHA256, "token", VerifyType.TOKEN));
+            final VerifyType type = choice(required(fields, node, "type"), Map.of("hmac-sha256",
+                    VerifyType.HMAC_SHA256, "token", VerifyType.TOKEN, "standard-webhooks",
+                    VerifyType.STANDARD_WEBHOOKS));
+            if (type == VerifyType.STANDARD_WEBHOOKS) {
+                allow(node, fields, "verify", "type");
+                return new Verify(type, null, null);
+            }
             final Encoding encoding = type == VerifyType.HMAC_SHA256
                     ? choice(required(fields, node, "encoding"), Map.of("base64", Encoding.BASE64, "hex", Encoding.HEX))
                     : null;
