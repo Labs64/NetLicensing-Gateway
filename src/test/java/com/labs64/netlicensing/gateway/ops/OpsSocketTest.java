@@ -163,6 +163,8 @@ class OpsSocketTest {
                 .bind(UnixDomainSocketAddress.of(socket()))) {
             final CompletableFuture<Void> answering = CompletableFuture.runAsync(() -> {
                 try (SocketChannel client = server.accept()) {
+                    // closed before the request is there, the connection would break while the client still sends it
+                    client.read(ByteBuffer.allocate(1024));
                     client.write(UTF_8.encode(answer.translateEscapes()));
                 } catch (final IOException e) {
                     throw new IllegalStateException(e);
