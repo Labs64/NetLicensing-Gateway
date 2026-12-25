@@ -41,6 +41,8 @@ gateway:
   # days to keep the content of applied events, and delivered changes
   event-retention: ${GATEWAY_EVENT_RETENTION:30}
   data-dir: ${GATEWAY_DATA_DIR:/data}
+  # through which the operator commands reach the running Gateway
+  ops-socket: ${GATEWAY_OPS_SOCKET:/tmp/gateway.sock}
   database:
     url: ${GATEWAY_DATABASE_URL:}
     user: ${GATEWAY_DATABASE_USER:}

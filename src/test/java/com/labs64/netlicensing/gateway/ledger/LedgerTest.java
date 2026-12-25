@@ -900,6 +900,40 @@ abstract class LedgerTest {
 
         assertThat(ledger.problems()).isEmpty();
         assertThat(changes()).hasSize(1);
+
+        ledger.resolve(problem.key());
+        ledger.report(problem, true);
+        assertThat(ledger.problems()).as("it was solved and is back").containsExactly(problem);
+        assertThat(changes()).hasSize(2);
+    }
+
+    @Test
+    void aDismissedProblemWithAnotherReasonIsReportedAnew(final CapturedOutput output) {
+        ledger.report(new Problem("sync:s:o1", "sync", "s", "o1", "owner of the license is not certain"), true);
+        ledger.dismiss(ledger.problemsAbout("o1").getFirst());
+        assertThat(ledger.problems()).isEmpty();
+
+        final Problem other = new Problem("sync:s:o1", "sync", "s", "o1", "Timeout");
+        ledger.report(other, true);
+        ledger.report(other, true);
+
+        assertThat(ledger.problems()).containsExactly(other);
+        assertThat(changes()).hasSize(2);
+        assertThat(output.getAll().lines().filter(line -> line.contains("ERROR"))).hasSize(2);
+    }
+
+    /** Its reference is masked, but whoever knows the real one finds it. */
+    @Test
+    void aProblemIsFoundByItsRealReference() {
+        ledger.report(new Problem("sync:s:a@x.test", "sync", "s", "a@x.test", "r1"), false);
+        ledger.report(new Problem("waiting:group:s:a@x.test@m.yaml:3#0", "waiting", "s", "a@x.test", "r2"), false);
+        ledger.report(new Problem("link:s:a@x.test:mycrm", "link", "s", "a@x.test", "r3"), false);
+        ledger.report(new Problem("sync:s:aa@x.test", "sync", "s", "aa@x.test", "other"), false);
+        ledger.report(new Problem("sync:s:a@x.test2", "sync", "s", "a@x.test2", "other"), false);
+
+        assertThat(ledger.problemsAbout("a@x.test")).extracting(Problem::reason)
+                .containsExactlyInAnyOrder("r1", "r2", "r3");
+        assertThat(ledger.problemsAbout("a@x")).isEmpty();
     }
 
     // revocations that wait for their purchase

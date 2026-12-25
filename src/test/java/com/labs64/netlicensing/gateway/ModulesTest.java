@@ -53,7 +53,8 @@ class ModulesTest {
             entry("licensing", Set.of()),
             entry("out", Set.of("ledger", "mapping", "config")),
             entry("worker", Set.of("inbox", "sync", "out", "ledger")),
-            entry("check", Set.of("inbox", "ledger", "mapping", "config", "sync", "licensing", "out", "worker")));
+            entry("check", Set.of("inbox", "ledger", "mapping", "config", "sync", "licensing", "out", "worker")),
+            entry("ops", Set.of("inbox", "ledger", "mapping", "config", "sync", "licensing", "out", "worker")));
 
     private static final Pattern SYSTEM_NAMES = Pattern
             .compile("(?i)fastspring|stripe|paddle|hubspot|salesforce|keycloak|auth0");

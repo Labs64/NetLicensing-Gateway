@@ -107,6 +107,9 @@ CREATE TABLE event_grant (
     PRIMARY KEY (event_row, source, grant_number)
 );
 
+-- the events behind a grant
+CREATE INDEX event_grant_by_grant ON event_grant (source, grant_number);
+
 CREATE TABLE claim (
     source     VARCHAR NOT NULL,
     claim_key  VARCHAR NOT NULL,
@@ -145,6 +148,7 @@ CREATE TABLE delivery (
     attempts         INTEGER NOT NULL DEFAULT 0,
     first_attempt_at TIMESTAMP WITH TIME ZONE,
     next_attempt_at  TIMESTAMP WITH TIME ZONE,
+    delivered_at     TIMESTAMP WITH TIME ZONE,
     last_error       VARCHAR,
     PRIMARY KEY (change_seq, target)
 );

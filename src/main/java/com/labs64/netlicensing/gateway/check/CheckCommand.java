@@ -2,10 +2,12 @@ package com.labs64.netlicensing.gateway.check;
 
 import java.io.IOException;
 import java.io.PrintStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.AbstractMap;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -33,22 +35,35 @@ import com.labs64.netlicensing.gateway.inbox.EventSource;
 import com.labs64.netlicensing.gateway.inbox.MappingRunner;
 import com.labs64.netlicensing.gateway.inbox.RequestVerifier;
 import com.labs64.netlicensing.gateway.inbox.YamlEventSource;
+import com.labs64.netlicensing.gateway.ledger.Change;
 import com.labs64.netlicensing.gateway.ledger.Grant;
+import com.labs64.netlicensing.gateway.ledger.GrantReport;
 import com.labs64.netlicensing.gateway.ledger.Ledger;
 import com.labs64.netlicensing.gateway.licensing.Account;
+import com.labs64.netlicensing.gateway.mapping.ExpressionException;
 import com.labs64.netlicensing.gateway.mapping.Mapping;
 import com.labs64.netlicensing.gateway.mapping.MappingException;
 import com.labs64.netlicensing.gateway.mapping.MappingLoader;
+import com.labs64.netlicensing.gateway.out.TargetFile;
+import com.labs64.netlicensing.gateway.out.TargetLoader;
+import com.labs64.netlicensing.gateway.out.YamlTarget;
 import com.labs64.netlicensing.gateway.sync.GrantSync;
 
 import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.json.JsonMapper;
 
 /** {@code check <mapping> <sample>}: shows what a mapping would do, without a server, keys or NetLicensing. */
 public final class CheckCommand {
 
-    private static final String USAGE =
-            "Usage: check <mapping.yaml> <sample> [--products id=template,...] [--existing number,...]";
+    private static final String USAGE = "Usage: check <mapping.yaml> <sample> [--products id=template,...] "
+            + "[--existing number,...] [--target <target.yaml>]";
+    private static final String NO_PRODUCTS =
+            "Without --products no product is mapped, but this event may need the mapped products.";
+
+    private static final TypeReference<Map<String, Object>> FIELDS = new TypeReference<>() {
+    };
 
     private CheckCommand() {
     }
@@ -64,10 +79,12 @@ public final class CheckCommand {
         }
         String products = null;
         Set<String> existing = Set.of();
+        Path target = null;
         for (int i = 3; i < args.length; i += 2) {
             switch (args[i]) {
                 case "--products" -> products = args[i + 1];
                 case "--existing" -> existing = Set.of(args[i + 1].split(","));
+                case "--target" -> target = Path.of(args[i + 1]);
                 default -> {
                     out.println("Unknown option " + args[i] + ". " + USAGE);
                     return 1;
@@ -79,10 +96,15 @@ public final class CheckCommand {
         final Level level = log.getLevel();
         log.setLevel(Level.OFF);
         try {
-            return run(Path.of(args[1]), Path.of(args[2]), products, existing, out, now);
+            return run(Path.of(args[1]), Path.of(args[2]), products, existing, target, out, now);
         } catch (final IOException e) {
             out.println("Cannot read " + e.getMessage());
-        } catch (final MappingException | IllegalArgumentException | EventFailedException e) {
+        } catch (final EventFailedException e) {
+            out.println("Failed: " + e.getMessage());
+            if (products == null) {
+                out.println(NO_PRODUCTS);
+            }
+        } catch (final MappingException | IllegalArgumentException e) {
             out.println("Failed: " + e.getMessage());
         } finally {
             log.setLevel(level);
@@ -91,8 +113,10 @@ public final class CheckCommand {
     }
 
     private static int run(final Path file, final Path sample, final String products, final Set<String> existing,
-            final PrintStream out, final Instant now) throws IOException {
+            final Path targetFile, final PrintStream out, final Instant now) throws IOException {
         final Mapping mapping = new MappingLoader().load(Files.readString(file), file.getFileName().toString());
+        final TargetFile target = targetFile == null ? null
+                : new TargetLoader().load(Files.readString(targetFile), targetFile.getFileName().toString());
         final EventSource source = new YamlEventSource(new SourceRuntime(mapping, "unused",
                 new Account("unused", "unused"), "PRODUCT",
                 products == null ? anyProduct() : SourceRegistry.parseProducts(mapping.source(), products), Set.of(),
@@ -103,20 +127,69 @@ public final class CheckCommand {
                 new TransactionTemplate(new DataSourceTransactionManager(database));
         final RecordingLicensing licensing = new RecordingLicensing(out, existing);
         final GrantSync sync = new GrantSync(ledger, licensing, accounts(source.name()));
+        final List<String> failures = new ArrayList<>();
+        long row = 0;
         for (final Event event : source.parse(Files.readAllBytes(sample))) {
-            out.println("event " + event.id() + " " + event.type() + (event.skip() ? " (skipped)" : ""));
-            if (!event.skip()) {
-                transaction.executeWithoutResult(status -> source.apply(event, ledger));
+            final boolean handled = source.handles(event.type());
+            out.println("event " + event.id() + " " + event.type()
+                    + (event.skip() ? " (skipped)" : handled ? "" : " (ignored: no rule)"));
+            if (!event.skip() && handled) {
+                final long number = ++row;
+                transaction.executeWithoutResult(status -> source.apply(event, ledger.forEvent(number)));
+                printGrants(ledger.ofEvent(number), products != null, out);
                 sync(ledger, sync, licensing, now);
+                if (target != null) {
+                    failures.addAll(printMessages(target, database, out));
+                }
             }
         }
         ledger.reportWaiting();
         ledger.problems().forEach(problem -> out.println(
                 ("waiting".equals(problem.kind()) ? "waiting " : "problem ") + problem.reference() + ": "
                         + problem.reason()));
-        final List<String> failures = failures(database);
+        failures.addAll(failures(database));
         failures.forEach(failure -> out.println("Failed: " + failure));
         return failures.isEmpty() ? 0 : 1;
+    }
+
+    private static void printGrants(final List<GrantReport> grants, final boolean productsKnown,
+            final PrintStream out) {
+        if (grants.isEmpty()) {
+            out.println("  no purchase or refund" + (productsKnown ? "" : ". " + NO_PRODUCTS));
+        }
+        for (final GrantReport report : grants) {
+            final Grant grant = report.grant();
+            out.println("  grant " + report.number() + ": " + (grant == null ? "no purchase, only refunds"
+                    : "customer " + grant.customer() + ", product " + grant.product() + ", template "
+                            + grant.template() + ", " + grant.bought() + " bought, " + report.owed() + " owed"));
+        }
+    }
+
+    /**
+     * Prints what the target would get for the changes since the last call.
+     *
+     * @return the messages that cannot be built
+     */
+    private static List<String> printMessages(final TargetFile target, final DataSource database,
+            final PrintStream out) {
+        final JdbcClient jdbc = JdbcClient.create(database);
+        final JsonMapper json = JsonMapper.builder().build();
+        final List<String> failures = new ArrayList<>();
+        for (final String fields : jdbc.sql("SELECT fields FROM change_log WHERE NOT dispatched ORDER BY seq")
+                .query(String.class).list()) {
+            final Change change = Change.of(json.readValue(fields, FIELDS));
+            final String about = "message for " + change.type() + " "
+                    + (change.license() == null ? change.reference() : change.license());
+            try {
+                out.println(target.wants(change)
+                        ? "  " + about + ": " + new String(YamlTarget.render(target, change), StandardCharsets.UTF_8)
+                        : "  no " + about);
+            } catch (final ExpressionException e) {
+                failures.add(about + ": " + e.location());
+            }
+        }
+        jdbc.sql("UPDATE change_log SET dispatched = TRUE").update();
+        return failures;
     }
 
     private static void sync(final Ledger ledger, final GrantSync sync, final RecordingLicensing licensing,

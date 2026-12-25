@@ -38,6 +38,7 @@ class GatewayApplicationTest {
     @DynamicPropertySource
     static void properties(final DynamicPropertyRegistry registry) {
         registry.add("gateway.data-dir", dataDir::toString);
+        registry.add("gateway.ops-socket", () -> dataDir.resolve("ops.sock").toString());
     }
 
     @Test

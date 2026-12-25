@@ -8,11 +8,13 @@ import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.OffsetDateTime;
+import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
 
 import javax.sql.DataSource;
@@ -27,6 +29,7 @@ import com.labs64.netlicensing.gateway.ledger.Change;
 import com.labs64.netlicensing.gateway.ledger.Ledger;
 import com.labs64.netlicensing.gateway.ledger.Problem;
 import com.labs64.netlicensing.gateway.support.Backoff;
+import com.labs64.netlicensing.gateway.support.Counts;
 import com.labs64.netlicensing.gateway.support.Jdbc;
 
 import tools.jackson.core.type.TypeReference;
@@ -42,6 +45,10 @@ public class Outbox {
     private static final Logger LOG = LoggerFactory.getLogger(Outbox.class);
     private static final Duration GIVE_UP_AFTER = Duration.ofDays(7);
     private static final int BATCH = 100;
+    private static final String REPORT = """
+            SELECT d.change_seq, c.id, d.target, c.fields, d.state, d.attempts, d.last_error
+            FROM delivery d JOIN change_log c ON c.seq = d.change_seq
+            """;
     private static final TypeReference<LinkedHashMap<String, Object>> FIELDS = new TypeReference<>() {
     };
 
@@ -77,7 +84,7 @@ public class Outbox {
         return targets.all().stream().map(ChangeTarget::name).toList();
     }
 
-    /** @param newListener runs after new deliveries were recorded, on the thread that did it */
+    /** @param newListener runs when there are deliveries to make, on the thread that did it */
     public void onDispatched(final Runnable newListener) {
         this.listener = newListener;
     }
@@ -177,9 +184,10 @@ public class Outbox {
     private void end(final Waiting delivery, final String state, final Instant now) {
         jdbc.sql("""
                 UPDATE delivery SET state = ?, first_attempt_at = COALESCE(first_attempt_at, ?),
-                    next_attempt_at = NULL, last_error = NULL
+                    delivered_at = ?, next_attempt_at = NULL, last_error = NULL
                 WHERE change_seq = ? AND target = ? AND state = 'WAITING'
-                """).params(state, utc(now), delivery.seq(), delivery.target()).update();
+                """).params(state, utc(now), "DONE".equals(state) ? utc(now) : null, delivery.seq(),
+                        delivery.target()).update();
     }
 
     /** @param error a reason code, never the message of another exception */
@@ -225,9 +233,105 @@ public class Outbox {
                 WHERE change_seq = ? AND target = ? AND state = 'WAITING'
                 """).params(error, delivery.seq(), delivery.target()).update() == 1) {
             final String reference = delivery.changeId() + "/" + delivery.target();
-            ledger.report(new Problem("delivery:" + reference, "delivery", delivery.source(), reference, error),
+            ledger.report(new Problem(problemKey(reference), "delivery", delivery.source(), reference, error),
                     false);
         }
+    }
+
+    private static String problemKey(final String reference) {
+        return "delivery:" + reference;
+    }
+
+    // what operators ask for
+
+    /** All targets that are switched on, and those that still have deliveries; by name. */
+    public List<TargetReport> reports() {
+        final Set<String> enabled = Set.copyOf(targets());
+        final Map<String, TargetReport> reports = new TreeMap<>();
+        enabled.forEach(name -> reports.put(name, new TargetReport(name, true, new Counts(0, 0, 0), null)));
+        jdbc.sql("""
+                SELECT target, COUNT(CASE WHEN state = 'WAITING' THEN 1 END),
+                    COUNT(CASE WHEN state = 'FAILED' THEN 1 END),
+                    COUNT(CASE WHEN state NOT IN ('WAITING', 'FAILED') THEN 1 END), MAX(delivered_at)
+                FROM delivery GROUP BY target
+                """).query(row -> {
+                    final String name = row.getString(1);
+                    reports.put(name, new TargetReport(name, enabled.contains(name),
+                            new Counts(row.getInt(2), row.getInt(3), row.getInt(4)),
+                            instant(row.getObject(5, OffsetDateTime.class))));
+                });
+        return List.copyOf(reports.values());
+    }
+
+    public Optional<DeliveryReport> oldestWaiting() {
+        return jdbc.sql(REPORT + "WHERE d.state = 'WAITING' ORDER BY d.change_seq LIMIT 1").query(this::readReport)
+                .optional();
+    }
+
+    /** The deliveries about these licenses of the source, newest first. */
+    public List<DeliveryReport> find(final String source, final Collection<String> licenses) {
+        return licenses.isEmpty() ? List.of()
+                : jdbc.sql(REPORT + "WHERE c.license IN (:licenses) ORDER BY d.change_seq DESC, d.target")
+                        .param("licenses", licenses).query(this::readReport).list().stream()
+                        .filter(delivery -> source.equals(delivery.source())).toList();
+    }
+
+    /** @param id as in {@link DeliveryReport#id} */
+    public Optional<DeliveryReport> find(final String id) {
+        final int slash = id.indexOf('/');
+        return slash < 0 ? Optional.empty()
+                : jdbc.sql(REPORT + "WHERE c.id = ? AND d.target = ?")
+                        .params(id.substring(0, slash), id.substring(slash + 1)).query(this::readReport).optional();
+    }
+
+    /**
+     * Makes a failed delivery wait again, with as much time as a new one. Later changes of the license may have been
+     * delivered already.
+     *
+     * @return false if it has not failed, or if its target is not switched on
+     */
+    public boolean retry(final DeliveryReport delivery) {
+        final boolean retried = targets.find(delivery.target()).isPresent() && transaction.execute(status -> {
+            final boolean failed = jdbc.sql("""
+                    UPDATE delivery SET state = 'WAITING', attempts = 0, first_attempt_at = NULL,
+                        next_attempt_at = NULL, last_error = NULL
+                    WHERE change_seq = ? AND target = ? AND state = 'FAILED'
+                    """).params(delivery.seq(), delivery.target()).update() == 1;
+            if (failed) {
+                ledger.resolve(problemKey(delivery.id()));
+            }
+            return failed;
+        });
+        if (retried) {
+            listener.run();
+        }
+        return retried;
+    }
+
+    /** @return how many deliveries have failed and wait again */
+    public int retryAll() {
+        return (int) jdbc.sql(REPORT + "WHERE d.state = 'FAILED' ORDER BY d.change_seq").query(this::readReport).list()
+                .stream().filter(this::retry).count();
+    }
+
+    /** @return false if the delivery has not failed */
+    public boolean dismiss(final DeliveryReport delivery) {
+        return transaction.execute(status -> {
+            final boolean failed = jdbc.sql("""
+                    UPDATE delivery SET state = 'DISMISSED' WHERE change_seq = ? AND target = ? AND state = 'FAILED'
+                    """).params(delivery.seq(), delivery.target()).update() == 1;
+            if (failed) {
+                ledger.resolve(problemKey(delivery.id()));
+            }
+            return failed;
+        });
+    }
+
+    private DeliveryReport readReport(final ResultSet row, final int index) throws SQLException {
+        final Change change = change(row);
+        return new DeliveryReport(row.getLong("change_seq"), row.getString("id"), row.getString("target"),
+                change.source(), change.type(), change.license(), row.getString("state"), row.getInt("attempts"),
+                row.getString("last_error"), change.at());
     }
 
     /** Deletes the changes recorded by then that have nothing left to deliver. */
@@ -247,9 +351,12 @@ public class Outbox {
     }
 
     private Waiting readWaiting(final ResultSet row, final int index) throws SQLException {
-        final OffsetDateTime first = row.getObject("first_attempt_at", OffsetDateTime.class);
         return new Waiting(row.getLong("change_seq"), row.getString("target"), change(row), row.getInt("attempts"),
-                first == null ? null : first.toInstant());
+                instant(row.getObject("first_attempt_at", OffsetDateTime.class)));
+    }
+
+    private static Instant instant(final OffsetDateTime time) {
+        return time == null ? null : time.toInstant();
     }
 
     private Change change(final ResultSet row) throws SQLException {

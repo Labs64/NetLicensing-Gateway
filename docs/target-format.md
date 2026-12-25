@@ -31,6 +31,13 @@ two pairs of quotes: `'"active"'`. A value can be a text, an integer, a fraction
 `string(...)` for anything else. A field whose value is `null` is left out. A missing field is an error: the message is
 not sent, and the delivery fails with the file and line. Test with `has(change.reason)`.
 
+To see the messages for a sample without sending anything, add `--target` to the offline check. It needs no address or
+secret:
+
+```bash
+java -jar target/gateway.jar check src/main/resources/sources/shop.yaml samples/shop/order-paid.json --target mycrm.yaml
+```
+
 ## Switching a target on
 
 A target is on once it has an address and a secret. They come from settings only, never from the file:

@@ -15,6 +15,8 @@ import javax.sql.DataSource;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 
@@ -27,6 +29,9 @@ class CheckCommandTest {
 
     private static final String EXAMPLE = "src/main/resources/sources/example.yaml";
     private static final String FASTSPRING = "src/main/resources/sources/fastspring.yaml";
+
+    private static final String SHOP = "src/main/resources/sources/shop.yaml";
+    private static final String BILLING = "src/main/resources/sources/billing.yaml";
 
     private final ByteArrayOutputStream bytes = new ByteArrayOutputStream();
 
@@ -153,6 +158,82 @@ class CheckCommandTest {
         final Instant now = Instant.now();
         ledger.syncFailed(ledger.dueGrants(now, 1).getFirst(), "Timeout", now);
         assertThat(CheckCommand.failures(database)).containsExactly("o1-a: Timeout");
+    }
+
+    @Test
+    void printsGrantsThenLicenseOperationsThenMessages(@TempDir final Path directory) throws Exception {
+        final Path target = Files.writeString(directory.resolve("mycrm.yaml"), """
+                target: mycrm
+                auth: { type: header, header: X-Key }
+                on:
+                  license.created:
+                    when: change.license.endsWith("-2")
+                    send: { contact: 'change.customerIds["mycrm"]', license: change.license }
+                """);
+
+        assertThat(check("check", SHOP, "samples/shop/order-paid.json", "--products", "pro=E1", "--target",
+                target.toString())).isZero();
+
+        assertThat(output().lines()).containsExactly("event evt-1 order.paid",
+                "  grant ord-1-pro: customer acc-1, product pro, template E1, 3 bought, 3 owed",
+                "  create licensee acc-1 {aliases=[\"jane@example.com\"]}",
+                "  create license ord-1-pro-1 template=E1 licensee=acc-1",
+                "  create license ord-1-pro-2 template=E1 licensee=acc-1",
+                "  create license ord-1-pro-3 template=E1 licensee=acc-1",
+                "  no message for license.created ord-1-pro-1",
+                "  message for license.created ord-1-pro-2: {\"contact\":\"crm-77\",\"license\":\"ord-1-pro-2\"}",
+                "  no message for license.created ord-1-pro-3");
+    }
+
+    @Test
+    void aMessageThatCannotBeBuiltFailsTheCheck(@TempDir final Path directory) throws Exception {
+        final Path target = Files.writeString(directory.resolve("bad.yaml"), """
+                target: bad
+                on:
+                  license.created:
+                    send: { why: change.reason }
+                """);
+
+        assertThat(check("check", EXAMPLE, "samples/example/purchase.txt", "--target", target.toString()))
+                .isEqualTo(1);
+        assertThat(output()).contains("create license 1001-pro-2",
+                "Failed: message for license.created 1001-pro-1: bad.yaml:4");
+
+        assertThat(check("check", EXAMPLE, "samples/example/purchase.txt", "--target", EXAMPLE)).isEqualTo(1);
+        assertThat(output()).contains("unknown key in target");
+    }
+
+    @Test
+    void aRefundShowsWhatIsLeft() {
+        assertThat(check("check", FASTSPRING, "samples/fastspring/return-created.json")).isZero();
+
+        assertThat(output()).contains("  grant ord-1-cloud-storage: no purchase, only refunds");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = { "chargeback-created", "subscription-ended" })
+    void anEventThatNeedsTheMappedProductsSaysSo(final String sample) {
+        final String hint = "Without --products no product is mapped";
+        final String file = "samples/billing/" + sample + ".json";
+
+        assertThat(check("check", BILLING, file)).isZero();
+        assertThat(output()).contains("  no purchase or refund", hint);
+
+        bytes.reset();
+        assertThat(check("check", BILLING, file, "--products", "pro-monthly=E1")).isZero();
+        assertThat(output()).contains("grant ch-1-pro-monthly").doesNotContain(hint, "no purchase or refund");
+
+        assertThat(check("check", FASTSPRING, "samples/fastspring/chargeback-created.json")).isEqualTo(1);
+        assertThat(output()).contains("Failed: nothing to deactivate", hint);
+    }
+
+    @Test
+    void anEventWithoutARuleIsNamed(@TempDir final Path directory) throws Exception {
+        final Path sample = Files.writeString(directory.resolve("other.txt"), "event=other&order_id=1&product=pro");
+
+        assertThat(check("check", EXAMPLE, sample.toString())).isZero();
+
+        assertThat(output()).isEqualTo("event other-1-pro other (ignored: no rule)\n");
     }
 
     @Test

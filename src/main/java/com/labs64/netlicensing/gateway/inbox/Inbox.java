@@ -3,6 +3,7 @@ package com.labs64.netlicensing.gateway.inbox;
 import static com.labs64.netlicensing.gateway.support.Jdbc.utc;
 import static com.labs64.netlicensing.gateway.support.SafeLog.mask;
 
+import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Instant;
 import java.time.OffsetDateTime;
@@ -27,6 +28,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 import com.labs64.netlicensing.gateway.ledger.Ledger;
 import com.labs64.netlicensing.gateway.ledger.Problem;
 import com.labs64.netlicensing.gateway.support.Backoff;
+import com.labs64.netlicensing.gateway.support.Counts;
 import com.labs64.netlicensing.gateway.support.Jdbc;
 
 import tools.jackson.core.json.JsonWriteFeature;
@@ -47,6 +49,9 @@ public class Inbox {
     private static final int ATTEMPTS_IN_A_ROW = 5;
     /** The SQL states of PostgreSQL for values beyond its limits, which Spring takes for an outage. */
     private static final String LIMIT_EXCEEDED = "54";
+    /** Without the content, which can be large. */
+    private static final String REPORT =
+            "SELECT id, source, event_id, type, state, reason, received_at FROM event ";
     private static final TypeReference<LinkedHashMap<String, Object>> CONTENT = new TypeReference<>() {
     };
 
@@ -189,6 +194,86 @@ public class Inbox {
                     """).update();
             jdbc.sql("DELETE FROM event_retry").update();
         });
+    }
+
+    // what operators ask for
+
+    public Counts counts() {
+        return jdbc.sql("""
+                SELECT COUNT(CASE WHEN state = 'NEW' THEN 1 END), COUNT(CASE WHEN state = 'FAILED' THEN 1 END),
+                    COUNT(CASE WHEN state NOT IN ('NEW', 'FAILED') THEN 1 END)
+                FROM event
+                """).query((row, index) -> new Counts(row.getInt(1), row.getInt(2), row.getInt(3))).single();
+    }
+
+    public Optional<EventReport> oldestWaiting() {
+        return jdbc.sql(REPORT + "WHERE state = 'NEW' ORDER BY id LIMIT 1").query(Inbox::readReport)
+                .optional();
+    }
+
+    /** Newest first. */
+    public List<EventReport> latest(final boolean onlyFailed, final int limit) {
+        return jdbc.sql(REPORT + (onlyFailed ? "WHERE state = 'FAILED' " : "")
+                + "ORDER BY id DESC LIMIT ?").param(limit).query(Inbox::readReport).list();
+    }
+
+    /** All with this id, of every source and type. */
+    public List<EventReport> find(final String id) {
+        return jdbc.sql(REPORT + "WHERE event_id = ? ORDER BY id DESC").param(id).query(Inbox::readReport)
+                .list();
+    }
+
+    public Optional<EventReport> find(final long row) {
+        return jdbc.sql(REPORT + "WHERE id = ?").param(row).query(Inbox::readReport).optional();
+    }
+
+    /**
+     * Makes a failed event new again, so that the worker applies it.
+     *
+     * @return false if it has not failed
+     */
+    public boolean retry(final EventReport event) {
+        return retried(jdbc.sql("UPDATE event SET state = 'NEW', reason = NULL WHERE id = ? AND state = 'FAILED'")
+                .param(event.row()).update()) == 1;
+    }
+
+    /** @return how many events have failed and are new again */
+    public int retryAll() {
+        return retried(jdbc.sql("UPDATE event SET state = 'NEW', reason = NULL WHERE state = 'FAILED'").update());
+    }
+
+    private int retried(final int events) {
+        if (events > 0) {
+            listener.run();
+        }
+        return events;
+    }
+
+    /**
+     * Settles an event that was reported as a problem, which is one that has failed, whose source is not configured or
+     * that the database keeps refusing. It is never applied then.
+     *
+     * @return false if it is none of these
+     */
+    public boolean dismiss(final EventReport event) {
+        return transaction.execute(status -> {
+            final boolean dismissed = jdbc.sql("""
+                    UPDATE event SET state = 'DISMISSED'
+                    WHERE id = ? AND (state = 'FAILED' OR state = 'NEW' AND (reason IS NOT NULL OR EXISTS
+                        (SELECT 1 FROM event_retry r WHERE r.event_row = event.id AND r.next_attempt_at IS NOT NULL)))
+                    """).param(event.row()).update() == 1;
+            if (dismissed) {
+                jdbc.sql("DELETE FROM event_retry WHERE event_row = ?").param(event.row()).update();
+                ledger.resolve(problemKey(event.row()));
+            }
+            return dismissed;
+        });
+    }
+
+    private static EventReport readReport(final ResultSet row, final int index) throws SQLException {
+        return new EventReport(row.getLong("id"), row.getString("source"), row.getString("event_id"),
+                row.getString("type"), row.getString("state"), row.getString("reason"),
+                row.getObject("received_at", OffsetDateTime.class).toInstant());
     }
 
     /**

@@ -15,6 +15,7 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -98,7 +99,9 @@ class RestartTest {
         start();
         await().atMost(LONG).until(() -> attempts("o1-pro-2") > 0 && log().contains("number=o1-pro-2 outcome="));
         assertThat(buy()).as("the source sends it again").isEqualTo(200);
+        assertThat(explain()).contains("example/o1-pro", "o1-pro-2 active");
         stop();
+        assertThat(explain()).isEqualTo("The Gateway is not running here\n");
 
         assertThat(units()).containsExactly("1 ACTIVE", "2 ACTIVE");
         assertThat(created()).containsExactly("o1-pro-1", "o1-pro-2");
@@ -144,6 +147,7 @@ class RestartTest {
         final ProcessBuilder builder = new ProcessBuilder(
                 Path.of(System.getProperty("java.home"), "bin", "java").toString(),
                 GatewayApplication.class.getName(), "--server.port=0", "--gateway.data-dir=" + dataDir,
+                "--gateway.ops-socket=" + socket(),
                 "--gateway.netlicensing.base-url=" + NLIC.baseUrl() + "/core/v2/rest",
                 "--gateway.netlicensing.api-key=test-key", "--gateway.sources.example.secret=" + TOKEN,
                 "--gateway.sources.example.product-number=P1", "--gateway.sources.example.products=pro=E1");
@@ -151,6 +155,23 @@ class RestartTest {
         process = builder.redirectErrorStream(true).redirectOutput(log.toFile()).start();
         await().atMost(LONG).until(() -> !process.isAlive() || PORT.matcher(log()).find());
         assertThat(process.isAlive()).as(log()).isTrue();
+    }
+
+    private Path socket() {
+        return logs.resolve("ops.sock");
+    }
+
+    /** As an operator does, in a process of its own: the kill has left a socket that nobody answers on. */
+    private String explain() throws Exception {
+        final ProcessBuilder builder = new ProcessBuilder(
+                Path.of(System.getProperty("java.home"), "bin", "java").toString(),
+                GatewayApplication.class.getName(), "ops", "explain", "o1-pro");
+        builder.environment().put("CLASSPATH", System.getProperty("java.class.path"));
+        builder.environment().put("GATEWAY_OPS_SOCKET", socket().toString());
+        final Process command = builder.redirectErrorStream(true).start();
+        final String output = new String(command.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+        assertThat(command.waitFor(30, TimeUnit.SECONDS)).isTrue();
+        return output;
     }
 
     /** As {@code docker stop} does. */

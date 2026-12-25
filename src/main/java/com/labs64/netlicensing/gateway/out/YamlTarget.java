@@ -23,13 +23,13 @@ public class YamlTarget implements ChangeTarget {
     static final String ID_HEADER = "webhook-id";
     static final String TIMESTAMP_HEADER = "webhook-timestamp";
     static final String SIGNATURE_HEADER = "webhook-signature";
+    private static final JsonMapper JSON = JsonMapper.builder().build();
 
     private final TargetFile file;
     private final URI url;
     private final String secret;
     private final Clock clock;
     private final Duration timeout;
-    private final JsonMapper json = JsonMapper.builder().build();
     // the older version, as some servers cannot cope with the offer of a newer one that comes with plain http
     private final HttpClient client = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1)
             .followRedirects(HttpClient.Redirect.NEVER).build();
@@ -66,10 +66,19 @@ public class YamlTarget implements ChangeTarget {
         try {
             // a condition that fails counts as wanted, and is the reason why the message cannot be sent
             file.wants(change);
-            return json.writeValueAsBytes(file.message(change));
+            return render(file, change);
         } catch (final ExpressionException e) {
             throw new DeliveryException(e.location());
         }
+    }
+
+    /**
+     * The message for a change that is wanted, exactly as it is sent.
+     *
+     * @throws ExpressionException if a value is missing or does not fit into JSON
+     */
+    public static byte[] render(final TargetFile file, final Change change) {
+        return JSON.writeValueAsBytes(file.message(change));
     }
 
     private HttpRequest request(final String id, final byte[] body) {

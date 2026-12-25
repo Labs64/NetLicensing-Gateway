@@ -65,6 +65,7 @@ class WebhookControllerTest {
     @DynamicPropertySource
     static void properties(final DynamicPropertyRegistry registry) {
         registry.add("gateway.data-dir", dataDir::toString);
+        registry.add("gateway.ops-socket", () -> dataDir.resolve("ops.sock").toString());
         registry.add("gateway.netlicensing.base-url", () -> NLIC.baseUrl() + "/core/v2/rest");
         registry.add("gateway.netlicensing.api-key", () -> API_KEY);
         registry.add("gateway.mappings-dir", () -> "src/test/resources/mappings/web");

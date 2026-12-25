@@ -6,6 +6,7 @@ import static com.labs64.netlicensing.gateway.support.SafeLog.mask;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Instant;
+import java.time.OffsetDateTime;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -27,6 +28,7 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import com.labs64.netlicensing.gateway.support.Counts;
 import com.labs64.netlicensing.gateway.support.Jdbc;
 
 import tools.jackson.core.type.TypeReference;
@@ -43,6 +45,9 @@ public class Ledger implements LedgerWriter {
     private static final TypeReference<LinkedHashMap<String, String>> TEXTS = new TypeReference<>() {
     };
     private static final Pattern SUFFIXED = Pattern.compile("(.+)-([1-9][0-9]{0,3})", Pattern.DOTALL);
+    /** How the keys of problems start that end with more than what the problem is about. */
+    private static final String LINK = "link:";
+    private static final String WAITING_GROUP = "waiting:group:";
     private static final String OWED = """
             SELECT CASE WHEN EXISTS (SELECT 1 FROM revocation r
                                      WHERE r.source = g.source AND r.grant_number = g.number AND r.units IS NULL) THEN 0
@@ -103,7 +108,7 @@ public class Ledger implements LedgerWriter {
     public boolean link(final String source, final String number, final String system, final String externalId) {
         return transaction.execute(status -> {
             lockCustomer(source, number);
-            final String key = "link:" + source + ":" + number + ":" + system;
+            final String key = LINK + source + ":" + number + ":" + system;
             final String current = jdbc.sql("""
                     SELECT external_id FROM customer_link
                     WHERE source = :source AND customer_number = :number AND system = :system
@@ -473,13 +478,16 @@ public class Ledger implements LedgerWriter {
     // problems
 
     /**
-     * While the problem is known already, only its reason is kept up to date.
+     * While the problem is known already, only its reason is kept up to date. One that was dismissed stays quiet as
+     * long as it has the same reason; with another one it counts as new.
      *
      * @param announce whether other systems hear about it
      */
     public void report(final Problem problem, final boolean announce) {
         transaction.executeWithoutResult(status -> {
             final Instant now = now();
+            jdbc.sql("DELETE FROM problem WHERE problem_key = ? AND dismissed AND reason <> ?")
+                    .params(problem.key(), problem.reason()).update();
             if (jdbc.sql("""
                     INSERT INTO problem (problem_key, kind, source, reference, reason, since)
                     VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING
@@ -513,14 +521,14 @@ public class Ledger implements LedgerWriter {
                     SELECT DISTINCT r.source, r.grant_number FROM revocation r
                     WHERE r.report = 'ALWAYS' AND r.looked_up AND NOT EXISTS (SELECT 1 FROM license_grant g
                         WHERE g.source = r.source AND g.number = r.grant_number)
-                    """).query((row, index) -> waiting("grant", row.getString(1), row.getString(2),
+                    """).query((row, index) -> waiting("waiting:grant:", row.getString(1), row.getString(2),
                             row.getString(2))).list());
             waiting.addAll(jdbc.sql("""
                     SELECT r.source, r.match_group, MIN(r.event_id) FROM revocation r
                     LEFT JOIN license_grant g ON g.source = r.source AND g.number = r.grant_number
                     WHERE r.report = 'GROUP' GROUP BY r.source, r.match_group
                     HAVING COUNT(g.id) = 0 AND COUNT(CASE WHEN NOT r.looked_up THEN 1 END) = 0
-                    """).query((row, index) -> waiting("group", row.getString(1), row.getString(2),
+                    """).query((row, index) -> waiting(WAITING_GROUP, row.getString(1), row.getString(2),
                             row.getString(3))).list());
             final Set<String> keys = waiting.stream().map(Problem::key).collect(Collectors.toSet());
             jdbc.sql("SELECT problem_key FROM problem WHERE kind = 'waiting'").query(String.class).list().stream()
@@ -529,9 +537,9 @@ public class Ledger implements LedgerWriter {
         });
     }
 
-    private static Problem waiting(final String what, final String source, final String key,
+    private static Problem waiting(final String prefix, final String source, final String key,
             final String reference) {
-        return new Problem("waiting:" + what + ":" + source + ":" + key, "waiting", source, reference,
+        return new Problem(prefix + source + ":" + key, "waiting", source, reference,
                 "purchase not found");
     }
 
@@ -544,6 +552,34 @@ public class Ledger implements LedgerWriter {
                         row.getString(4), row.getString(5))).list();
     }
 
+    /**
+     * Those not dismissed that have this reference. The stored one is masked if it may be an address, and then the key
+     * tells whether it is the one.
+     */
+    public List<Problem> problemsAbout(final String reference) {
+        return problems().stream().filter(reference.indexOf('@') < 0
+                ? problem -> reference.equals(problem.reference())
+                : problem -> hasKeyAbout(problem, reference)).toList();
+    }
+
+    private static boolean hasKeyAbout(final Problem problem, final String reference) {
+        final String key = problem.key();
+        final String about = ":" + problem.source() + ":" + reference;
+        if (key.startsWith(LINK)) {
+            return key.startsWith(about + ":", key.indexOf(':'));
+        }
+        if (key.startsWith(WAITING_GROUP)) {
+            // the group starts with the event id, as the mapping names it
+            return key.startsWith(about + "@", WAITING_GROUP.length() - 1);
+        }
+        return key.endsWith(about);
+    }
+
+    /** Stops reporting the problem until it is solved and comes back, or its reason changes. */
+    public void dismiss(final Problem problem) {
+        jdbc.sql("UPDATE problem SET dismissed = TRUE WHERE problem_key = ?").param(problem.key()).update();
+    }
+
     /** How many problems of each kind are not dismissed. */
     public Map<String, Integer> openProblemCounts() {
         final Map<String, Integer> counts = new TreeMap<>();
@@ -551,6 +587,66 @@ public class Ledger implements LedgerWriter {
             counts.put(row.getString(1), row.getInt(2));
         });
         return counts;
+    }
+
+    // what operators ask for
+
+    /** Purchases. A failed one is one whose last sync failed, which is tried again. */
+    public Counts counts() {
+        return jdbc.sql("""
+                SELECT COUNT(CASE WHEN dirty AND last_error IS NULL THEN 1 END),
+                    COUNT(CASE WHEN dirty AND last_error IS NOT NULL THEN 1 END),
+                    COUNT(CASE WHEN NOT dirty THEN 1 END)
+                FROM license_grant
+                """).query((row, index) -> new Counts(row.getInt(1), row.getInt(2), row.getInt(3))).single();
+    }
+
+    /** The purchase that waits for a sync, or for the next try, since the earliest event. */
+    public Optional<GrantReport> oldestDue() {
+        return jdbc.sql("""
+                SELECT g.source, g.number FROM license_grant g
+                JOIN event_grant e ON e.source = g.source AND e.grant_number = g.number
+                WHERE g.dirty GROUP BY g.source, g.number ORDER BY MAX(e.event_row) LIMIT 1
+                """).query(Named.class).optional().map(this::report);
+    }
+
+    /** What is known about a purchase number, or about the purchase that a license number belongs to. */
+    public List<GrantReport> find(final String number) {
+        final Matcher unit = SUFFIXED.matcher(number);
+        final boolean suffixed = unit.matches();
+        return jdbc.sql("""
+                SELECT source, number FROM license_grant
+                WHERE number = :number OR number = :purchase AND suffixed AND bought >= :n
+                UNION SELECT source, grant_number FROM revocation WHERE grant_number = :number ORDER BY 1, 2
+                """).param("number", number).param("purchase", suffixed ? unit.group(1) : "")
+                .param("n", suffixed ? Integer.parseInt(unit.group(2)) : 0).query(Named.class).list().stream()
+                .map(this::report).toList();
+    }
+
+    /** What is known about the purchases that an event has named, see {@link #forEvent}. */
+    public List<GrantReport> ofEvent(final long eventRow) {
+        return jdbc.sql("""
+                SELECT source, grant_number AS number FROM event_grant WHERE event_row = ? ORDER BY source, grant_number
+                """).param(eventRow).query(Named.class).list().stream().map(this::report).toList();
+    }
+
+    private GrantReport report(final Named purchase) {
+        final List<Long> events = jdbc.sql("""
+                SELECT event_row FROM event_grant WHERE source = ? AND grant_number = ? ORDER BY event_row DESC
+                """).params(purchase.source(), purchase.number()).query(Long.class).list();
+        final Optional<Grant> found = findGrant(purchase.source(), purchase.number());
+        if (found.isEmpty()) {
+            return new GrantReport(purchase.source(), purchase.number(), null, 0, null, Map.of(), events);
+        }
+        final Grant grant = found.get();
+        final GrantReport.Sync sync = jdbc.sql("""
+                SELECT dirty, next_attempt_at, last_error FROM license_grant WHERE id = ?
+                """).param(grant.id()).query((row, index) -> {
+                    final OffsetDateTime next = row.getObject("next_attempt_at", OffsetDateTime.class);
+                    return new GrantReport.Sync(row.getBoolean("dirty"), row.getString("last_error"),
+                            next == null ? null : next.toInstant());
+                }).single();
+        return new GrantReport(purchase.source(), purchase.number(), grant, owed(grant), sync, units(grant), events);
     }
 
     // parts of the above, always inside its transaction
@@ -723,6 +819,10 @@ public class Ledger implements LedgerWriter {
 
     private static Instant now() {
         return Instant.now().truncatedTo(ChronoUnit.MILLIS);
+    }
+
+    /** A purchase number, whether or not the purchase has arrived. */
+    private record Named(String source, String number) {
     }
 
     /** @param units how many units the revocation can still deactivate, null if any number */

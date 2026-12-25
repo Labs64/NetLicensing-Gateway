@@ -40,8 +40,9 @@ class StorageConfigTest {
     @TempDir
     private Path dir;
 
-    private static ConfigurableApplicationContext start(final String... args) {
-        return new SpringApplicationBuilder(GatewayApplication.class).web(WebApplicationType.NONE).run(args);
+    private ConfigurableApplicationContext start(final String... args) {
+        return new SpringApplicationBuilder(GatewayApplication.class).web(WebApplicationType.NONE)
+                .properties("gateway.ops-socket=" + dir.resolve("ops.sock")).run(args);
     }
 
     private ConfigurableApplicationContext startBuiltIn() {

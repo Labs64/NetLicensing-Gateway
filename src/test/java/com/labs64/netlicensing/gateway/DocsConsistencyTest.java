@@ -23,7 +23,8 @@ import com.labs64.netlicensing.gateway.config.GatewayProperties;
 class DocsConsistencyTest {
 
     private static final List<String> DOCS = List.of("README.md", "CONTRIBUTING.md", "AGENTS.md",
-            "docs/mapping-format.md", "docs/target-format.md", ".claude/skills/gateway-add-source/SKILL.md",
+            "docs/mapping-format.md", "docs/target-format.md", "docs/operations.md",
+            ".claude/skills/gateway-add-source/SKILL.md",
             ".claude/skills/gateway-setup/SKILL.md", ".claude/skills/gateway-troubleshoot/SKILL.md");
 
     private static final Pattern REPO_PATH = Pattern.compile(
