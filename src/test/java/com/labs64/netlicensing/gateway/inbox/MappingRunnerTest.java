@@ -12,6 +12,7 @@ import java.util.concurrent.Executors;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
@@ -55,6 +56,25 @@ class MappingRunnerTest {
                   requireMatch: true
                   do:
                     - license.deactivate: { number: 'event.order + "-" + p', units: all, reason: event.order, onMissing: skip }
+              cancel:
+                - forEach: event.orders
+                  as: o
+                  do:
+                    - forEach: event.products
+                      as: p
+                      requireMatch: true
+                      do:
+                        - license.deactivate: { number: 'o + "-" + p', product: p, reason: '"x"' }
+                          when: event.ok
+              rows:
+                - forEach: event.rows
+                  as: row
+                  do:
+                    - forEach: row
+                      as: p
+                      requireMatch: true
+                      do:
+                        - license.deactivate: { number: p, product: p }
               revoke:
                 - license.deactivate: { number: event.order }
               forget:
@@ -282,13 +302,55 @@ class MappingRunnerTest {
         assertThat(gateway.problems()).isEmpty();
     }
 
+    @ParameterizedTest
+    @CsvSource({ "'', true", "free, true", "a, false" })
+    void aLoopThatHasToMatchFailsIfItRevokesNothing(final String product, final boolean ok) {
+        buy(1);
+
+        assertThatThrownBy(() -> cancel(List.of("o1"), product.isEmpty() ? List.of() : List.of(product), ok))
+                .isInstanceOf(EventFailedException.class)
+                .hasMessage("nothing to deactivate at demo.yaml:" + line("event.products"));
+
+        assertThat(gateway.count("revocation")).isZero();
+        assertThat(nlic.activeLicenses()).containsExactly("o1-a-1");
+    }
+
+    @Test
+    void onePassThatRevokesNothingFailsTheWholeEvent() {
+        final Map<String, Object> data = Map.of("rows", List.of(List.of("a"), List.of("free")));
+
+        assertThatThrownBy(() -> process("rows", data)).hasMessageContaining("nothing to deactivate");
+
+        assertThat(gateway.count("revocation")).isZero();
+    }
+
+    @Test
+    void anUnknownOrderIsReportedBesideAKnownOne() {
+        buy(1);
+
+        cancel(List.of("o1", "o2"), List.of("a", "b"), true);
+
+        assertThat(nlic.activeLicenses()).isEmpty();
+        assertThat(gateway.problems()).containsExactly("evt-1: purchase not found");
+        final String loop = "evt-1@demo.yaml:" + line("event.products");
+        assertThat(gateway.jdbc.sql("SELECT DISTINCT match_group FROM revocation ORDER BY 1").query(String.class)
+                .list()).containsExactly(loop + "#0", loop + "#1");
+    }
+
+    private void cancel(final List<String> orders, final List<String> products, final boolean ok) {
+        process("cancel", Map.of("orders", orders, "products", products, "ok", ok));
+    }
+
+    private static int line(final String text) {
+        return YAML.substring(0, YAML.indexOf(text)).split("\n", -1).length;
+    }
+
     @Test
     void theGroupOfALoopIsTheEventAndItsPlaceInTheFile() {
         process("chargeback", Map.of("order", "o1"));
 
-        final int line = YAML.substring(0, YAML.indexOf("config.productIds")).split("\n", -1).length;
         assertThat(gateway.jdbc.sql("SELECT DISTINCT match_group FROM revocation").query(String.class).single())
-                .isEqualTo("evt-1@demo.yaml:" + line);
+                .isEqualTo("evt-1@demo.yaml:" + line("config.productIds"));
     }
 
     @Test

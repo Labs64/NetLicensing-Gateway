@@ -41,7 +41,7 @@ public class MappingRunner {
         variables.put("config", source.config());
         final Run run = new Run(source, event, ledger);
         try {
-            run.steps(source.mapping().on().getOrDefault(event.type(), List.of()), variables, null);
+            run.steps(source.mapping().on().getOrDefault(event.type(), List.of()), variables, Loop.NONE);
         } catch (final EventFailedException e) {
             throw e;
         } catch (final ExpressionException e) {
@@ -64,6 +64,17 @@ public class MappingRunner {
         }
     }
 
+    /**
+     * The loops around a step.
+     *
+     * @param matchGroup null outside of a loop with requireMatch
+     * @param passes the index of the current pass of each loop
+     */
+    private record Loop(String matchGroup, String passes) {
+
+        static final Loop NONE = new Loop(null, "");
+    }
+
     /** The state of one event while its steps run. */
     private static final class Run {
 
@@ -74,6 +85,7 @@ public class MappingRunner {
         private final Set<String> grants = new HashSet<>();
         private final Set<String> licenses = new HashSet<>();
         private int operations;
+        private int revocations;
 
         Run(final SourceRuntime source, final Event event, final LedgerWriter ledger) {
             this.source = source;
@@ -82,11 +94,10 @@ public class MappingRunner {
             this.ledger = ledger;
         }
 
-        /** @param matchGroup null outside of a loop with requireMatch */
-        void steps(final List<Step> steps, final Map<String, Object> variables, final String matchGroup) {
+        void steps(final List<Step> steps, final Map<String, Object> variables, final Loop loop) {
             for (final Step step : steps) {
                 if (step.when() == null || Boolean.TRUE.equals(step.when().eval(variables))) {
-                    run(step, variables, matchGroup);
+                    run(step, variables, loop);
                 } else if (step instanceof Step.Claim claim) {
                     // later steps can use the name all the same
                     variables.put(claim.as(), false);
@@ -94,9 +105,9 @@ public class MappingRunner {
             }
         }
 
-        private void run(final Step step, final Map<String, Object> variables, final String matchGroup) {
+        private void run(final Step step, final Map<String, Object> variables, final Loop loop) {
             switch (step) {
-                case Step.ForEach forEach -> forEach(forEach, variables, matchGroup);
+                case Step.ForEach forEach -> forEach(forEach, variables, loop);
                 case Step.Claim claim -> variables.put(claim.as(),
                         ledger.claim(name, text(claim.key(), variables), text(claim.by(), variables)));
                 case Step.EnsureLicensee ensure -> ensure(ensure, variables);
@@ -112,20 +123,26 @@ public class MappingRunner {
                     done("licensee.link", number);
                 }
                 case Step.CreateLicense create -> create(create, variables);
-                case Step.DeactivateLicense deactivate -> deactivate(deactivate, variables, matchGroup);
+                case Step.DeactivateLicense deactivate -> deactivate(deactivate, variables, loop.matchGroup());
             }
         }
 
-        private void forEach(final Step.ForEach step, final Map<String, Object> variables,
-                final String outerGroup) {
+        private void forEach(final Step.ForEach step, final Map<String, Object> variables, final Loop outer) {
             if (!(step.items().eval(variables) instanceof List<?> items)) {
                 throw new EventFailedException("not a list at " + step.items().location());
             }
-            final String matchGroup = step.requireMatch() ? event.id() + "@" + step.items().location() : outerGroup;
+            final String matchGroup = step.requireMatch()
+                    ? event.id() + "@" + step.items().location() + outer.passes()
+                    : outer.matchGroup();
+            final int before = revocations;
+            int pass = 0;
             for (final Object item : items) {
                 final Map<String, Object> inner = new HashMap<>(variables);
                 inner.put(step.as(), item);
-                steps(step.steps(), inner, matchGroup);
+                steps(step.steps(), inner, new Loop(matchGroup, outer.passes() + "#" + pass++));
+            }
+            if (step.requireMatch() && revocations == before) {
+                throw new EventFailedException("nothing to deactivate at " + step.items().location());
             }
         }
 
@@ -177,6 +194,7 @@ public class MappingRunner {
             final String reason = step.reason() == null ? null : text(step.reason(), variables);
             ledger.revoke(new RevocationRequest(name, number, product, reason, units(step, variables),
                     report(step, matchGroup), matchGroup));
+            revocations++;
             done("license.deactivate", number);
         }
 

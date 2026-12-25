@@ -42,7 +42,7 @@ match, so the order in which events arrive does not change the result.
 | `claim` | `key`, `by`, `as` | `as` is true for later steps if `key` is free or already held by the same `by` |
 | `license.create` | `licensee`, `number`, `product`, `quantity`, `properties` | Create from the template mapped to `product`. With `quantity`, creates `number-1` to `number-N` (at most 1000). If the number was bought before, the larger quantity counts |
 | `license.deactivate` | `number`, `product`, `units`, `reason`, `onMissing` | Take back what was bought under `number`: a count of `units`, highest first, or `all` (default). The purchase may arrive later and is then reduced |
-| `forEach` | `as`, `do`, `requireMatch` | Run steps per list item. With `requireMatch`, its `license.deactivate` steps are reported once, and only if none of them finds its purchase |
+| `forEach` | `as`, `do`, `requireMatch` | Run steps per list item. With `requireMatch`, its `license.deactivate` steps are reported once, and only if none of them finds its purchase; if none of them runs, the event fails |
 
 ### One license per billing period
 
@@ -61,6 +61,9 @@ order of a period create licenses:
 
 The same order can claim the period again, so a repeated event is harmless. If the `claim` step is skipped, `mine` is
 false and the period stays free. `claim` replaces `licensee.read`, which was removed in 3.1.
+
+The first order to claim a period wins: if a mid-period charge arrives before the renewal of that period, the charge is
+licensed and the renewal is not.
 
 ## Rules
 

@@ -149,6 +149,60 @@ class FastSpringMappingTest {
     }
 
     @Test
+    void anOrderFollowedByItsOwnChargeCreatesNothingMore() {
+        fs.send(sample("order-completed"));
+
+        fs.send(charge("ord-1", 1));
+
+        assertThat(fs.nlic.licenses).hasSize(5);
+    }
+
+    @Test
+    void knownLimitAMidPeriodChargeBeforeTheRenewalTakesItsPeriod() {
+        fs.send(sample("order-completed"));
+
+        fs.send(charge("ord-9", 2).replace("\"quantity\": 2", "\"quantity\": 1"));
+        fs.send(charge("ord-2", 2).replace("\"quantity\": 2", "\"quantity\": 5"));
+
+        // the 5 of the renewal would be right, but nothing in the event tells a mid-period charge from a renewal
+        assertThat(fs.nlic.activeLicenses()).hasSize(6).contains("ord-9-pro-monthly-1")
+                .noneMatch(license -> license.startsWith("ord-2"));
+    }
+
+    @Test
+    void knownLimitAMidPeriodChargeBeforeTheFirstOrderIsLicensedToo() {
+        fs.send(charge("ord-9", 1).replace("\"quantity\": 2", "\"quantity\": 1"));
+        fs.send(sample("order-completed"));
+
+        // only the 2 of the order would be right
+        assertThat(fs.nlic.activeLicenses()).filteredOn(license -> license.contains("pro-monthly"))
+                .containsExactly("ord-1-pro-monthly-1", "ord-1-pro-monthly-2", "ord-9-pro-monthly-1");
+    }
+
+    @Test
+    void aSubscriptionWithoutASequenceIsLicensedAndClaimsNoPeriod() {
+        final String order = sample("order-completed").replaceAll(",\\s*\"sequence\": 1", "");
+        assertThat(order).doesNotContain("sequence");
+        fs.send(order);
+        assertThat(fs.nlic.activeLicenses()).hasSize(5);
+
+        fs.send(charge("ord-2", 1));
+
+        assertThat(fs.nlic.activeLicenses()).hasSize(7);
+    }
+
+    @ParameterizedTest
+    @CsvSource({ "order-completed,return-created", "return-created,order-completed" })
+    void aPartialRefundLeavesTheOtherUnitsWhateverComesFirst(final String first, final String second) {
+        fs.send(sample(first));
+        fs.send(sample(second));
+
+        assertThat(fs.nlic.activeLicenses()).containsExactly("ord-1-cloud-storage-1", "ord-1-cloud-storage-2",
+                "ord-1-pro-monthly-1", "ord-1-pro-monthly-2");
+        assertThat(fs.problems()).isEmpty();
+    }
+
+    @Test
     void aLateRenewalStillGetsItsLicense() {
         fs.send(sample("order-completed"));
 

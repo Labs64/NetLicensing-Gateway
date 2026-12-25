@@ -92,6 +92,13 @@ class CheckCommandTest {
     }
 
     @Test
+    void aChargebackThatRevokesNothingFailsTheCheck() {
+        assertThat(check("check", FASTSPRING, "samples/fastspring/chargeback-created.json")).isEqualTo(1);
+
+        assertThat(output()).contains("Failed: nothing to deactivate at fastspring.yaml:");
+    }
+
+    @Test
     void aSyncThatFailsFailsTheCheck(@TempDir final Path directory) throws Exception {
         final Path mapping = directory.resolve("clash.yaml");
         Files.writeString(mapping, """

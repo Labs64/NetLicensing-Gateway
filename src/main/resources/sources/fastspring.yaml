@@ -38,7 +38,8 @@ on:
           when: >-
             has(item.subscription) && item.subscription.state != "trial" && has(item.subscription.sequence)
 
-  # Renewal: only a billing period that no other order has paid for.
+  # Renewal: only a billing period that no other order has paid for. Known limit: nothing in the event tells a
+  # mid-period charge from a renewal, so the first of them to arrive takes the period.
   subscription.charge.completed:
     - claim:
         key: event.data.subscription.id + "#" + string(event.data.sequence)
