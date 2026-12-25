@@ -38,7 +38,7 @@ import com.tngtech.archunit.core.importer.ImportOption;
 class ModulesTest {
 
     private static final String ROOT = "com.labs64.netlicensing.gateway";
-    /** Open to all, like the application class in the root package. */
+    /** Open to all. */
     private static final String SUPPORT = "support";
 
     private static final Map<String, Set<String>> MAY_USE = Map.of(
@@ -83,7 +83,6 @@ class ModulesTest {
     @MethodSource("modules")
     void aModuleUsesOnlyWhatItMay(final String module) {
         DescribedPredicate<JavaClass> allowed = not(resideInAPackage(ROOT + ".."))
-                .or(resideInAPackage(ROOT))
                 .or(resideInAPackage(packageOf(SUPPORT)))
                 .or(resideInAPackage(packageOf(module)));
         for (final String used : MAY_USE.get(module)) {
@@ -91,6 +90,15 @@ class ModulesTest {
         }
 
         classes().that().resideInAPackage(packageOf(module)).should().onlyDependOnClassesThat(allowed).check(core);
+    }
+
+    /** No module may use the root package, so a class there could not connect two modules either. */
+    @Test
+    void theRootPackageHoldsOnlyTheApplication() {
+        final String application = GatewayApplication.class.getName();
+
+        classes().that().resideInAPackage(ROOT).should().haveNameMatching(Pattern.quote(application) + "(\\$.*)?")
+                .check(core);
     }
 
     @Test
