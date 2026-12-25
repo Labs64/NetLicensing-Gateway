@@ -768,6 +768,33 @@ abstract class LedgerTest {
         assertThat(ledger.dueGrants(now, 3)).extracting(Grant::number).containsExactly("new", "early", "late");
     }
 
+    /** Another worker may have finished the grant while the call that is recorded here was still running. */
+    @Test
+    void whatIsRecordedLateMakesAGrantDueAgain() {
+        buy(3);
+        final Grant grant = grant();
+        settle();
+
+        ledger.unitCreated(grant, 1);
+        assertThat(due()).as("created").hasSize(1);
+        settle();
+        ledger.unitCreated(grant, 1);
+        assertThat(due()).as("known already").isEmpty();
+
+        ledger.unitDeactivating(grant, 1);
+        assertThat(due()).as("deactivating").hasSize(1);
+        settle();
+        ledger.unitDeactivated(grant, 1, "r1");
+        assertThat(due()).as("deactivated").hasSize(1);
+        settle();
+
+        ledger.unitFoundInactive(grant, 2, "r0");
+        assertThat(due()).as("found inactive").hasSize(1);
+        settle();
+        ledger.unitFoundInactive(grant, 2, "r0");
+        assertThat(due()).as("nothing new").isEmpty();
+    }
+
     // when a customer is due
 
     @Test

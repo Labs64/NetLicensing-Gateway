@@ -23,6 +23,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -34,12 +36,14 @@ import com.labs64.netlicensing.gateway.ledger.Problem;
 import com.labs64.netlicensing.gateway.licensing.Account;
 import com.labs64.netlicensing.gateway.licensing.CreateResult;
 import com.labs64.netlicensing.gateway.licensing.InMemoryLicensing;
+import com.labs64.netlicensing.gateway.licensing.LicensingException;
 import com.labs64.netlicensing.gateway.sync.GrantSync;
 
 @ExtendWith(OutputCaptureExtension.class)
 abstract class WorkerTest {
 
     private static final Duration LONG = Duration.ofSeconds(40);
+    private static final Duration CALL = Duration.ofSeconds(30);
 
     /** One container: receives events and works on them if it holds the lease. */
     private final class Container {
@@ -56,7 +60,7 @@ abstract class WorkerTest {
         }
 
         Container(final String owner, final InMemoryLicensing licensing) {
-            this(database, owner, new Lease(database), licensing);
+            this(database, owner, new Lease(database, CALL), licensing);
         }
 
         Container started() {
@@ -91,7 +95,7 @@ abstract class WorkerTest {
     /** As after a lease that ran out while its owner was still busy. */
     @Test
     void twoWorkersThatBothThinkTheyHoldTheLeaseDoNoHarm() {
-        final Lease shared = new Lease(database) {
+        final Lease shared = new Lease(database, CALL) {
             @Override
             public boolean acquire(final String owner, final Instant now) {
                 return true;
@@ -221,6 +225,52 @@ abstract class WorkerTest {
         assertThat(overtaken.activeLicenses()).containsExactly("o1-a-1", "o1-a-2", "o1-a-3");
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = { false, true })
+    void aLicenseCreatedAfterItsRefundWasSyncedElsewhereIsDeactivated(final boolean answerLost) throws Exception {
+        final CountDownLatch called = new CountDownLatch(1);
+        final CountDownLatch answered = new CountDownLatch(1);
+        final InMemoryLicensing slow = new InMemoryLicensing() {
+            @Override
+            public CreateResult createLicense(final Account account, final String licenseeNumber,
+                    final String templateNumber, final String number, final Map<String, String> properties) {
+                called.countDown();
+                try {
+                    answered.await(60, TimeUnit.SECONDS);
+                } catch (final InterruptedException e) {
+                    throw new IllegalStateException(e);
+                }
+                final CreateResult result = super.createLicense(account, licenseeNumber, templateNumber, number,
+                        properties);
+                if (answerLost) {
+                    throw new LicensingException(0, "timeout");
+                }
+                return result;
+            }
+        };
+        final Container first = new Container("a", slow).started();
+        first.shop.buy("o1", "a", 1);
+        assertThat(called.await(30, TimeUnit.SECONDS)).isTrue();
+
+        // the lease runs out during the call, and another container finishes the refunded grant
+        jdbc.sql("UPDATE lease SET expires_at = CURRENT_TIMESTAMP - INTERVAL '1' SECOND").update();
+        final Container second = new Container("b", slow);
+        // before it starts, or it would create the license as well
+        second.shop.refund("o1", "a");
+        second.started();
+        await().atMost(LONG).until(this::nothingIsLeft);
+        assertThat(slow.licenses).isEmpty();
+        answered.countDown();
+
+        await().atMost(LONG).until(() -> {
+            // no need to wait until a failed call is due again
+            jdbc.sql("UPDATE license_grant SET next_attempt_at = NULL").update();
+            return !slow.licenses.isEmpty() && slow.activeLicenses().isEmpty();
+        });
+        await().atMost(LONG).until(this::nothingIsLeft);
+        assertThat(jdbc.sql("SELECT state FROM license_unit").query(String.class).list()).containsExactly("INACTIVE");
+    }
+
     @Test
     void failedEventsAreTriedAgainOnceAtTheStart() {
         final ExampleInbox before = new ExampleInbox(database, "");
@@ -269,7 +319,7 @@ abstract class WorkerTest {
                 return super.getConnection();
             }
         };
-        final Container container = new Container(storage, "a", new Lease(storage), nlic).started();
+        final Container container = new Container(storage, "a", new Lease(storage, CALL), nlic).started();
         container.shop.buy("o1", "a", 1);
         await().atMost(LONG).until(this::nothingIsLeft);
 

@@ -27,8 +27,6 @@ public class Worker implements SmartLifecycle {
 
     private static final Logger LOG = LoggerFactory.getLogger(Worker.class);
     private static final Duration PAUSE = Duration.ofSeconds(5);
-    /** Twice as long as a call to NetLicensing can take. */
-    private static final Duration LONGEST_STEP = Duration.ofSeconds(60);
 
     private final String owner;
     private final Inbox inbox;
@@ -80,7 +78,7 @@ public class Worker implements SmartLifecycle {
         stopping = true;
         wake();
         try {
-            if (thread != null && !thread.join(LONGEST_STEP)) {
+            if (thread != null && !thread.join(lease.length())) {
                 LOG.warn("The worker is still busy; what it does now is done again after the next start.");
             }
         } catch (final InterruptedException e) {

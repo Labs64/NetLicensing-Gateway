@@ -2,6 +2,7 @@ package com.labs64.netlicensing.gateway.worker;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
@@ -18,13 +19,15 @@ abstract class LeaseTest {
 
     private static final Instant NOW = Instant.parse("2026-12-25T10:00:00Z");
 
+    private DataSource database;
     private Lease lease;
 
     abstract DataSource database();
 
     @BeforeEach
     void open() {
-        lease = new Lease(database());
+        database = database();
+        lease = new Lease(database, Duration.ofSeconds(30));
     }
 
     @Test
@@ -36,6 +39,17 @@ abstract class LeaseTest {
         assertThat(lease.acquire("b", NOW.plusSeconds(60))).isTrue();
 
         assertThat(lease.acquire("a", NOW.plusSeconds(61))).as("lost").isFalse();
+    }
+
+    @Test
+    void itLastsLongerThanACallCanTake() {
+        assertThat(new Lease(database, Duration.ofSeconds(5)).length()).isEqualTo(Duration.ofSeconds(60));
+        final Lease slow = new Lease(database, Duration.ofSeconds(120));
+        assertThat(slow.length()).isEqualTo(Duration.ofSeconds(240));
+
+        slow.acquire("a", NOW);
+        assertThat(slow.acquire("b", NOW.plusSeconds(239))).isFalse();
+        assertThat(slow.acquire("b", NOW.plusSeconds(240))).isTrue();
     }
 
     @Test

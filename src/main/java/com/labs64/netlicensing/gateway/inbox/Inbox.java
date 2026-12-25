@@ -3,7 +3,9 @@ package com.labs64.netlicensing.gateway.inbox;
 import static com.labs64.netlicensing.gateway.support.Jdbc.utc;
 import static com.labs64.netlicensing.gateway.support.SafeLog.mask;
 
+import java.sql.SQLException;
 import java.time.Instant;
+import java.time.OffsetDateTime;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -24,6 +26,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 import com.labs64.netlicensing.gateway.ledger.Ledger;
 import com.labs64.netlicensing.gateway.ledger.Problem;
+import com.labs64.netlicensing.gateway.support.Backoff;
 import com.labs64.netlicensing.gateway.support.Jdbc;
 
 import tools.jackson.core.json.JsonWriteFeature;
@@ -39,6 +42,11 @@ public class Inbox {
 
     private static final Logger LOG = LoggerFactory.getLogger(Inbox.class);
     private static final int MAX_ID_LENGTH = 500;
+    private static final int MAX_TYPE_LENGTH = 200;
+    /** How often an event is tried in a row before it is reported and has to wait longer. */
+    private static final int ATTEMPTS_IN_A_ROW = 5;
+    /** The SQL states of PostgreSQL for values beyond its limits, which Spring takes for an outage. */
+    private static final String LIMIT_EXCEEDED = "54";
     private static final TypeReference<LinkedHashMap<String, Object>> CONTENT = new TypeReference<>() {
     };
 
@@ -84,6 +92,9 @@ public class Inbox {
         if (event.id().length() > MAX_ID_LENGTH) {
             throw new IllegalArgumentException("event id is longer than " + MAX_ID_LENGTH + " characters");
         }
+        if (event.type().length() > MAX_TYPE_LENGTH) {
+            throw new IllegalArgumentException("event type is longer than " + MAX_TYPE_LENGTH + " characters");
+        }
         // PostgreSQL has no such character
         if (event.id().indexOf('\0') >= 0 || event.type().indexOf('\0') >= 0) {
             throw new IllegalArgumentException("event id or type holds a null character");
@@ -100,15 +111,14 @@ public class Inbox {
                 """).params(source.name(), event.id(), event.type(), state, content, utc(Instant.now()))
                 .update() == 0) {
             final Optional<Long> failed = jdbc.sql("""
-                    SELECT id FROM event WHERE source = ? AND event_id = ? AND state = 'FAILED' FOR UPDATE
-                    """).params(source.name(), event.id()).query(Long.class).optional();
+                    SELECT id FROM event WHERE source = ? AND event_id = ? AND type = ? AND state = 'FAILED' FOR UPDATE
+                    """).params(source.name(), event.id(), event.type()).query(Long.class).optional();
             if (failed.isEmpty()) {
-                LOG.info("source={} event={} type={} repeated: nothing changes", source.name(), mask(event.id()),
-                        mask(event.type()));
+                logRepeated(source, event, content);
                 return;
             }
-            jdbc.sql("UPDATE event SET type = ?, state = ?, reason = NULL, content = ? WHERE id = ?")
-                    .params(event.type(), state, content, failed.get()).update();
+            jdbc.sql("UPDATE event SET state = ?, reason = NULL, content = ? WHERE id = ?")
+                    .params(state, content, failed.get()).update();
             if (ignored) {
                 ledger.resolve(problemKey(failed.get()));
             }
@@ -119,18 +129,35 @@ public class Inbox {
         }
     }
 
+    /** Another content under a known id may be an event that the source did not give an id of its own. */
+    private void logRepeated(final EventSource source, final Event event, final String content) {
+        final Optional<String> known = content == null ? Optional.empty() : jdbc.sql("""
+                SELECT content FROM event WHERE source = ? AND event_id = ? AND type = ? AND content IS NOT NULL
+                """).params(source.name(), event.id(), event.type()).query(String.class).optional();
+        if (known.isPresent() && !content(known.get()).equals(content(content))) {
+            LOG.warn("source={} event={} type={} repeated with other content: nothing changes", source.name(),
+                    mask(event.id()), mask(event.type()));
+        } else {
+            LOG.info("source={} event={} type={} repeated: nothing changes", source.name(), mask(event.id()),
+                    mask(event.type()));
+        }
+    }
+
     /**
      * Applies the oldest new event that was not tried in this round. One that a lock or an outage of the database gets
-     * in the way of stays new, so that it is tried again in the next round and does not hold up the others.
+     * in the way of stays new, so that it is tried again in the next round and does not hold up the others. If that
+     * goes on, it is reported and tried less often.
      *
      * @return false if there is none, which ends the round
      */
     public boolean applyNext() {
         final Optional<Stored> next = jdbc.sql("""
-                SELECT id, source, event_id, type FROM event
-                WHERE state = 'NEW' AND reason IS NULL AND id > ? ORDER BY id LIMIT 1
-                """).param(tried).query((row, index) -> new Stored(row.getLong(1), row.getString(2),
-                        row.getString(3), row.getString(4))).optional();
+                SELECT id, source, event_id, type FROM event e
+                WHERE state = 'NEW' AND reason IS NULL AND id > ? AND NOT EXISTS
+                    (SELECT 1 FROM event_retry r WHERE r.event_row = e.id AND r.next_attempt_at > ?)
+                ORDER BY id LIMIT 1
+                """).params(tried, utc(Instant.now())).query((row, index) -> new Stored(row.getLong(1),
+                        row.getString(2), row.getString(3), row.getString(4))).optional();
         tried = next.map(Stored::id).orElse(0L);
         next.ifPresent(event -> sources.find(event.source()).ifPresentOrElse(source -> apply(source, event),
                 // not a failure: the event is fine and is applied once the source is back
@@ -138,10 +165,12 @@ public class Inbox {
         return next.isPresent();
     }
 
-    /** Whether there are events to apply. Those whose source is not configured do not count. */
+    /** Whether there are events to apply soon. Those reported as a problem do not count. */
     public boolean hasNew() {
-        return jdbc.sql("SELECT EXISTS (SELECT 1 FROM event WHERE state = 'NEW' AND reason IS NULL)")
-                .query(Boolean.class).single();
+        return jdbc.sql("""
+                SELECT EXISTS (SELECT 1 FROM event e WHERE state = 'NEW' AND reason IS NULL AND NOT EXISTS
+                    (SELECT 1 FROM event_retry r WHERE r.event_row = e.id AND r.next_attempt_at IS NOT NULL))
+                """).query(Boolean.class).single();
     }
 
     /** Makes failed events new again, and those whose source was not configured. The settings may have changed. */
@@ -165,6 +194,7 @@ public class Inbox {
                         }
                         jdbc.sql("UPDATE event SET state = 'APPLIED', applied_at = ? WHERE id = ?")
                                 .params(utc(Instant.now()), event.id()).update();
+                        endRetry(event);
                         ledger.resolve(problemKey(event.id()));
                     }));
         } catch (final EventFailedException e) {
@@ -172,9 +202,12 @@ public class Inbox {
         } catch (final RuntimeException e) {
             // the message may hold values of the event
             final String error = e.getClass().getSimpleName();
-            if (isOutage(e)) {
+            if (isLimitExceeded(e)) {
+                giveUp(event, "FAILED", "a value is too large");
+            } else if (isOutage(e)) {
                 LOG.warn("source={} event={} type={} not applied yet: {}", event.source(), mask(event.eventId()),
                         mask(event.type()), error);
+                tryAgainLater(event);
             } else {
                 giveUp(event, "FAILED", error);
             }
@@ -194,6 +227,33 @@ public class Inbox {
                 || e instanceof TransactionException;
     }
 
+    private static boolean isLimitExceeded(final RuntimeException e) {
+        return e.getCause() instanceof SQLException cause && cause.getSQLState() != null
+                && cause.getSQLState().startsWith(LIMIT_EXCEEDED);
+    }
+
+    /** Fails in an outage, as nothing can be written then: so that does not count as an attempt. */
+    private void tryAgainLater(final Stored event) {
+        transaction.executeWithoutResult(status -> {
+            final int attempts = 1 + jdbc.sql("SELECT attempts FROM event_retry WHERE event_row = ?")
+                    .param(event.id()).query(Integer.class).optional().orElse(0);
+            final OffsetDateTime next = attempts < ATTEMPTS_IN_A_ROW ? null
+                    : utc(Instant.now().plus(Backoff.delay(attempts - ATTEMPTS_IN_A_ROW + 1)));
+            endRetry(event);
+            jdbc.sql("""
+                    INSERT INTO event_retry (event_row, attempts, next_attempt_at) VALUES (?, ?, ?)
+                    ON CONFLICT DO NOTHING
+                    """).params(event.id(), attempts, next).update();
+            if (next != null) {
+                ledger.report(problem(event, "cannot be applied, will be tried again"), true);
+            }
+        });
+    }
+
+    private void endRetry(final Stored event) {
+        jdbc.sql("DELETE FROM event_retry WHERE event_row = ?").param(event.id()).update();
+    }
+
     /** Leaves the event alone until the next start, or until the source sends it again, and says so. */
     private void giveUp(final Stored event, final String state, final String reason) {
         final String safeReason = mask(reason);
@@ -202,10 +262,14 @@ public class Inbox {
                     .params(state, safeReason, event.id()).update() == 1) {
                 LOG.warn("source={} event={} type={} {}: {}", event.source(), mask(event.eventId()),
                         mask(event.type()), "FAILED".equals(state) ? "failed" : "waits", safeReason);
-                ledger.report(new Problem(problemKey(event.id()), "event", event.source(), event.eventId(), safeReason),
-                        true);
+                endRetry(event);
+                ledger.report(problem(event, safeReason), true);
             }
         });
+    }
+
+    private static Problem problem(final Stored event, final String reason) {
+        return new Problem(problemKey(event.id()), "event", event.source(), event.eventId(), reason);
     }
 
     private static String problemKey(final long eventRow) {

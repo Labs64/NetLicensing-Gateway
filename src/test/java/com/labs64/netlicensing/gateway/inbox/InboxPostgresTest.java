@@ -11,6 +11,6 @@ class InboxPostgresTest extends InboxTest {
 
     @Override
     DataSource database() {
-        return Databases.postgresWithLockTimeout();
+        return Databases.postgres();
     }
 }

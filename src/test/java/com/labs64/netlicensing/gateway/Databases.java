@@ -7,15 +7,17 @@ import javax.sql.DataSource;
 import org.flywaydb.core.Flyway;
 import org.springframework.boot.jdbc.DataSourceBuilder;
 import org.springframework.jdbc.core.simple.JdbcClient;
-import org.springframework.jdbc.datasource.SimpleDriverDataSource;
+import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
 import com.labs64.netlicensing.gateway.config.StorageConfig;
+import com.zaxxer.hikari.HikariDataSource;
 
 /** Migrated, empty databases of both kinds. */
 public final class Databases {
 
     private static PostgreSQLContainer postgres;
+    private static HikariDataSource latest;
 
     private Databases() {
     }
@@ -25,21 +27,18 @@ public final class Databases {
                 .url("jdbc:h2:mem:" + name() + StorageConfig.H2_OPTIONS + ";DB_CLOSE_DELAY=-1").build());
     }
 
-    public static DataSource postgres() {
+    /** With the settings of production. Closes the one before, whose idle connections would use up the server's. */
+    public static synchronized DataSource postgres() {
         final PostgreSQLContainer server = postgresServer();
         final String name = name();
-        JdbcClient.create(dataSource(server, server.getJdbcUrl())).sql("CREATE DATABASE " + name).update();
-        return migrated(dataSource(server,
-                server.getJdbcUrl().replace("/" + server.getDatabaseName(), "/" + name)));
-    }
-
-    /** As PostgreSQL waits for a lock without end by default. */
-    public static DataSource postgresWithLockTimeout() {
-        final DataSource database = postgres();
-        final JdbcClient jdbc = JdbcClient.create(database);
-        final String name = jdbc.sql("SELECT current_database()").query(String.class).single();
-        jdbc.sql("ALTER DATABASE " + name + " SET lock_timeout = '1s'").update();
-        return database;
+        JdbcClient.create(new DriverManagerDataSource(server.getJdbcUrl(), server.getUsername(),
+                server.getPassword())).sql("CREATE DATABASE " + name).update();
+        if (latest != null) {
+            latest.close();
+        }
+        latest = StorageConfig.postgres(server.getJdbcUrl().replace("/" + server.getDatabaseName(), "/" + name),
+                server.getUsername(), server.getPassword());
+        return migrated(latest);
     }
 
     /** One server for the whole test run; Testcontainers removes it when the JVM ends. */
@@ -49,12 +48,6 @@ public final class Databases {
             postgres.start();
         }
         return postgres;
-    }
-
-    private static DataSource dataSource(final PostgreSQLContainer server, final String url) {
-        // no pool: a test run creates many databases, and idle pools would use up the server's connections
-        return DataSourceBuilder.create().type(SimpleDriverDataSource.class)
-                .url(url).username(server.getUsername()).password(server.getPassword()).build();
     }
 
     private static DataSource migrated(final DataSource dataSource) {

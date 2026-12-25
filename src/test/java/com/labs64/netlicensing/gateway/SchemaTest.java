@@ -24,6 +24,7 @@ abstract class SchemaTest {
     @ParameterizedTest
     @CsvSource(delimiter = '|', quoteCharacter = '"', textBlock = """
             event         | source, event_id, type, state, received_at | 's', 'e', 't', 'NEW', CURRENT_TIMESTAMP
+            event_retry   | event_row, attempts                        | 1, 1
             customer      | source, number                             | 's', 'c'
             customer_link | source, customer_number, system, external_id | 's', 'c', 'crm', '1'
             license_grant | source, number, product, bought, suffixed  | 's', 'g', 'p', 1, TRUE

@@ -3,12 +3,19 @@ package com.labs64.netlicensing.gateway.inbox;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import java.sql.Connection;
 import java.sql.SQLException;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Random;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
@@ -33,6 +40,7 @@ import org.springframework.dao.QueryTimeoutException;
 import org.springframework.jdbc.UncategorizedSQLException;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.jdbc.datasource.DelegatingDataSource;
 import org.springframework.transaction.CannotCreateTransactionException;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -71,7 +79,7 @@ abstract class InboxTest {
 
         @Override
         public boolean handles(final String type) {
-            return "known".equals(type);
+            return Set.of("known", "purchase", "refund").contains(type);
         }
 
         @Override
@@ -110,6 +118,59 @@ abstract class InboxTest {
         assertThat(states()).containsExactly("purchase-o1-a APPLIED");
         assertThat(shop.inbox.applyNext()).isFalse();
         assertThat(bought()).containsExactly("o1-a 2");
+    }
+
+    @Test
+    void aPurchaseAndItsRefundCanHaveOneId() {
+        final List<String> applied = new ArrayList<>();
+        final JavaSource source = new JavaSource((event, writer) -> {
+            applied.add(event.type());
+            if (applied.size() == 2) {
+                throw new EventFailedException("no");
+            }
+        });
+        final ExampleInbox gateway = new ExampleInbox(database, "", source);
+        final Event purchase = new Event("o1", "purchase", false, Map.of());
+        final Event refund = new Event("o1", "refund", false, Map.of());
+
+        gateway.inbox.save(source, List.of(purchase, refund, purchase, refund));
+        gateway.applyAll();
+        assertThat(states()).containsExactly("o1 APPLIED", "o1 FAILED");
+
+        // only the failed one of the two is new again
+        gateway.inbox.save(source, List.of(purchase, refund));
+        assertThat(states()).containsExactly("o1 APPLIED", "o1 NEW");
+        gateway.applyAll();
+        assertThat(applied).containsExactly("purchase", "refund", "refund");
+        assertThat(ledger.problems()).isEmpty();
+    }
+
+    @Test
+    void aRepetitionWithOtherContentIsAWarning(final CapturedOutput output) {
+        final JavaSource source = new JavaSource((event, writer) -> {
+        });
+        final Inbox inbox = new ExampleInbox(database, "", source).inbox;
+        final Map<String, Object> content = new LinkedHashMap<>(Map.of("a", 1));
+        content.put("b", "secret");
+        final Map<String, Object> reordered = new LinkedHashMap<>(Map.of("b", "secret"));
+        reordered.put("a", 1);
+        inbox.save(source, List.of(new Event("e1", "known", false, content)));
+
+        inbox.save(source, List.of(new Event("e1", "known", false, reordered)));
+        assertThat(warnings(output)).isEmpty();
+
+        inbox.save(source, List.of(new Event("e1", "known", false, Map.of("a", 2, "b", "secret"))));
+        assertThat(warnings(output)).singleElement().asString().contains("source=java", "event=e1", "type=known",
+                "other content");
+
+        jdbc.sql("UPDATE event SET content = NULL").update();
+        inbox.save(source, List.of(new Event("e1", "known", false, Map.of("a", 3))));
+        assertThat(warnings(output)).as("nothing to compare with").hasSize(1);
+        assertThat(output.getAll()).doesNotContain("secret");
+    }
+
+    private static List<String> warnings(final CapturedOutput output) {
+        return output.getAll().lines().filter(line -> line.contains("WARN") && line.contains("event=e1")).toList();
     }
 
     @Test
@@ -201,6 +262,23 @@ abstract class InboxTest {
         assertThat(states()).containsExactly("e1 IGNORED", "e2 IGNORED", "e3 NEW");
         assertThat(jdbc.sql("SELECT event_id FROM event WHERE content IS NULL ORDER BY id").query(String.class)
                 .list()).containsExactly("e1", "e2");
+    }
+
+    @Test
+    void theLongestIdAndTypeFitTheIndex() {
+        final JavaSource source = new JavaSource((event, writer) -> {
+        });
+        final Inbox inbox = new ExampleInbox(database, "", source).inbox;
+        // three bytes each, and random so that they cannot be compressed
+        final Random random = new Random(1);
+        final String text = random.ints(701, 0x4E00, 0x9FFF).collect(StringBuilder::new,
+                StringBuilder::appendCodePoint, StringBuilder::append).toString();
+
+        inbox.save(source, List.of(new Event(text.substring(0, 500), text.substring(500, 700), false, Map.of())));
+
+        assertThat(count("event")).isEqualTo(1);
+        assertThatThrownBy(() -> inbox.save(source, List.of(new Event("e1", text.substring(500), false, Map.of()))))
+                .isInstanceOf(IllegalArgumentException.class);
     }
 
     @ParameterizedTest
@@ -372,6 +450,120 @@ abstract class InboxTest {
         assertThat(output.getAll()).contains(outage.getClass().getSimpleName()).doesNotContain("secret");
         gateway.applyAll();
         assertThat(states()).containsExactly("e1 APPLIED");
+    }
+
+    @Test
+    void anEventThatStaysImpossibleToApplyIsReportedAndHoldsUpNothing() {
+        final boolean[] broken = { true };
+        final JavaSource source = new JavaSource((event, writer) -> {
+            if (broken[0] && "e1".equals(event.id())) {
+                throw new UncategorizedSQLException("task", "sql", new SQLException("secret"));
+            }
+        });
+        final ExampleInbox gateway = new ExampleInbox(database, "", source);
+        gateway.inbox.save(source, List.of(known("e1")));
+        for (int round = 1; round <= 4; round++) {
+            gateway.applyAll();
+        }
+        assertThat(ledger.problems()).isEmpty();
+        assertThat(gateway.inbox.hasNew()).isTrue();
+
+        gateway.applyAll();
+        assertThat(states()).containsExactly("e1 NEW");
+        assertThat(gateway.inbox.hasNew()).as("something others should wait for").isFalse();
+        assertThat(ledger.problems()).singleElement().satisfies(problem -> {
+            assertThat(problem.kind()).isEqualTo("event");
+            assertThat(problem.reference()).isEqualTo("e1");
+            assertThat(problem.reason()).isEqualTo("cannot be applied, will be tried again");
+        });
+        assertThat(secondsToNextAttempt()).isBetween(50L, 60L);
+        assertThat(gateway.inbox.applyNext()).as("not in every round").isFalse();
+
+        nextAttemptIsNow();
+        gateway.applyAll();
+        assertThat(secondsToNextAttempt()).isBetween(110L, 120L);
+        assertThat(ledger.problems()).hasSize(1);
+        assertThat(count("change_log")).isEqualTo(1);
+
+        broken[0] = false;
+        nextAttemptIsNow();
+        gateway.applyAll();
+        assertThat(states()).containsExactly("e1 APPLIED");
+        assertThat(ledger.problems()).isEmpty();
+        assertThat(count("event_retry")).isZero();
+    }
+
+    private void nextAttemptIsNow() {
+        jdbc.sql("UPDATE event_retry SET next_attempt_at = CURRENT_TIMESTAMP").update();
+    }
+
+    private long secondsToNextAttempt() {
+        return Duration.between(Instant.now(), jdbc.sql("SELECT next_attempt_at FROM event_retry")
+                .query(OffsetDateTime.class).single().toInstant()).toSeconds();
+    }
+
+    @Test
+    void anEventLockedForGoodIsReportedToo() {
+        shop.buy("o1", "a", 1);
+        shop.buy("o2", "a", 1);
+
+        new TransactionTemplate(new DataSourceTransactionManager(database)).executeWithoutResult(status -> {
+            jdbc.sql("SELECT id FROM event WHERE event_id = 'purchase-o1-a' FOR UPDATE").query(Long.class).single();
+            CompletableFuture.runAsync(() -> {
+                for (int round = 1; round <= 5; round++) {
+                    shop.applyAll();
+                }
+            }).join();
+            assertThat(ledger.problems()).extracting(Problem::reference).containsExactly("purchase-o1-a");
+        });
+
+        assertThat(states()).containsExactly("purchase-o1-a NEW", "purchase-o2-a APPLIED");
+    }
+
+    @Test
+    void anOutageDoesNotCountAgainstAnEvent() {
+        final boolean[] down = { false };
+        final DataSource storage = new DelegatingDataSource(database) {
+            @Override
+            public Connection getConnection() throws SQLException {
+                if (down[0]) {
+                    throw new SQLException("down");
+                }
+                return super.getConnection();
+            }
+        };
+        final JavaSource goesDown = new JavaSource((event, writer) -> {
+            down[0] = true;
+            throw new DataAccessResourceFailureException("down");
+        });
+        final Inbox inbox = new ExampleInbox(storage, "", goesDown).inbox;
+        inbox.save(goesDown, List.of(known("e1")));
+
+        for (int round = 1; round <= 6; round++) {
+            assertThatThrownBy(inbox::applyNext).isInstanceOf(CannotCreateTransactionException.class);
+            down[0] = false;
+            assertThat(inbox.applyNext()).as("end of the round").isFalse();
+        }
+
+        assertThat(count("event_retry")).isZero();
+        assertThat(ledger.problems()).isEmpty();
+        assertThat(states()).containsExactly("e1 NEW");
+    }
+
+    /** PostgreSQL reports it like an outage; the built-in database takes such a value. */
+    @Test
+    void aValueTooLargeForAnIndexNeverStaysNew() {
+        final String key = new Random(1).ints(10_000, 'a', 'z').collect(StringBuilder::new,
+                StringBuilder::appendCodePoint, StringBuilder::append).toString();
+        final JavaSource source = new JavaSource((event, writer) -> writer.claim("java", key, "o1"));
+        final ExampleInbox gateway = new ExampleInbox(database, "", source);
+        gateway.inbox.save(source, List.of(known("e1")));
+
+        gateway.applyAll();
+
+        assertThat(states()).singleElement().isIn("e1 APPLIED", "e1 FAILED");
+        assertThat(ledger.problems()).extracting(Problem::reason).allMatch("a value is too large"::equals);
+        assertThat(ledger.problems()).hasSize(states().contains("e1 FAILED") ? 1 : 0);
     }
 
     @ParameterizedTest

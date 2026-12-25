@@ -11,21 +11,26 @@ import java.sql.SQLException;
 
 import javax.sql.DataSource;
 
+import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.boot.WebApplicationType;
 import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.jdbc.datasource.SingleConnectionDataSource;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
 import com.labs64.netlicensing.gateway.Databases;
 import com.labs64.netlicensing.gateway.GatewayApplication;
+import com.zaxxer.hikari.HikariDataSource;
 
 @ExtendWith(OutputCaptureExtension.class)
 class StorageConfigTest {
@@ -123,6 +128,15 @@ class StorageConfigTest {
         return Files.writeString(dir.resolve("mountinfo"), table);
     }
 
+    /** A worker that waits for a lock without end does nothing any more, and nobody notices. */
+    @Test
+    void theBuiltInDatabaseGivesUpWaitingForALock() {
+        try (ConfigurableApplicationContext context = startBuiltIn()) {
+            assertThat(context.getBean(JdbcClient.class).sql("SELECT LOCK_TIMEOUT()").query(Integer.class).single())
+                    .isBetween(1, 10_000);
+        }
+    }
+
     @Nested
     @Testcontainers(disabledWithoutDocker = true)
     class WithPostgres {
@@ -137,7 +151,46 @@ class StorageConfigTest {
                     "--GATEWAY_DATABASE_PASSWORD=" + server.getPassword());
                     Connection connection = context.getBean(DataSource.class).getConnection()) {
                 assertThat(connection.getMetaData().getDatabaseProductName()).isEqualTo("PostgreSQL");
+                assertThat(lockTimeout(connection)).isEqualTo("5s");
+
+                // a migration may take as long as it needs
+                try (Connection migration = context.getBean(Flyway.class).getConfiguration().getDataSource()
+                        .getConnection()) {
+                    assertThat(migration.getNetworkTimeout()).isZero();
+                    assertThat(lockTimeout(migration)).isEqualTo("0");
+                }
             }
+        }
+
+        @Test
+        void aConnectionNeverWaitsWithoutEnd() throws SQLException {
+            try (HikariDataSource database = postgres(""); Connection connection = database.getConnection()) {
+                assertThat(lockTimeout(connection)).isEqualTo("5s");
+                assertThat(connection.getNetworkTimeout()).isEqualTo(60_000);
+                assertThat(database.getDataSourceProperties()).containsEntry("tcpKeepAlive", "true");
+            }
+        }
+
+        @ParameterizedTest
+        @CsvSource({ "2s, 2s", "0, 0" })
+        void whatTheUrlSaysCounts(final String inUrl, final String expected) throws SQLException {
+            try (HikariDataSource database = postgres("socketTimeout=7&options=-c%20lock_timeout=" + inUrl);
+                    Connection connection = database.getConnection()) {
+                assertThat(connection.getNetworkTimeout()).isEqualTo(7000);
+                assertThat(lockTimeout(connection)).isEqualTo(expected);
+            }
+        }
+
+        private HikariDataSource postgres(final String parameters) {
+            final PostgreSQLContainer server = Databases.postgresServer();
+            final String url = server.getJdbcUrl();
+            return StorageConfig.postgres(url + (url.contains("?") ? "&" : "?") + parameters, server.getUsername(),
+                    server.getPassword());
+        }
+
+        private String lockTimeout(final Connection connection) {
+            return JdbcClient.create(new SingleConnectionDataSource(connection, true)).sql("SHOW lock_timeout")
+                    .query(String.class).single();
         }
     }
 }

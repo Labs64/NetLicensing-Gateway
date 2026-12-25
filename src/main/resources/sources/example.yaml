@@ -3,7 +3,7 @@ source: example
 verify: { type: token, header: X-Gateway-Token }
 input: form
 events:
-  # different for every event: a second one with the same id is taken for a repetition and changes nothing
+  # different for every purchase, and for every refund: one with a known id is taken for a repetition
   id: event.event + "-" + event.order_id + "-" + event.product
   type: event.event
 on:

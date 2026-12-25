@@ -247,7 +247,9 @@ public class Ledger implements LedgerWriter {
 
     public void unitCreated(final Grant grant, final int n) {
         transaction.executeWithoutResult(status -> {
+            lockGrant(grant.source(), grant.number());
             if (insertUnit(grant, n, UnitState.ACTIVE, null)) {
+                dueAgain(grant);
                 record(licenseChange("license.created", grant, n, null), grant.license(n));
             }
         });
@@ -261,10 +263,13 @@ public class Ledger implements LedgerWriter {
      */
     public String unitDeactivating(final Grant grant, final int n) {
         return transaction.execute(status -> {
-            jdbc.sql("""
+            lockGrant(grant.source(), grant.number());
+            if (jdbc.sql("""
                     UPDATE license_unit SET state = 'DEACTIVATING', reason = ?
                     WHERE grant_id = ? AND n = ? AND state = 'ACTIVE'
-                    """).params(reasonFor(grant), grant.id(), n).update();
+                    """).params(reasonFor(grant), grant.id(), n).update() == 1) {
+                dueAgain(grant);
+            }
             return jdbc.sql("SELECT reason FROM license_unit WHERE grant_id = ? AND n = ?").params(grant.id(), n)
                     .query(String.class).single();
         });
@@ -274,7 +279,9 @@ public class Ledger implements LedgerWriter {
     public void unitDeactivated(final Grant grant, final int n, final String reason) {
         transaction.executeWithoutResult(status -> {
             final String stored = reason == null ? "" : reason;
+            lockGrant(grant.source(), grant.number());
             if (deactivateUnit(grant, n, stored)) {
+                dueAgain(grant);
                 record(licenseChange("license.deactivated", grant, n, stored.isEmpty() ? null : stored),
                         grant.license(n));
             }
@@ -293,6 +300,7 @@ public class Ledger implements LedgerWriter {
             if (!insertUnit(grant, n, UnitState.INACTIVE, known) && !deactivateUnit(grant, n, known)) {
                 return;
             }
+            dueAgain(grant);
             final int inactive = jdbc.sql("""
                     SELECT COUNT(*) FROM license_unit WHERE grant_id = ? AND state <> 'ACTIVE' AND reason = ?
                     """).params(grant.id(), known).query(Integer.class).single();
@@ -359,8 +367,8 @@ public class Ledger implements LedgerWriter {
     /** @param error a reason code, never the message of an exception */
     public void syncFailed(final Grant grant, final String error, final Instant next) {
         jdbc.sql("""
-                UPDATE license_grant SET attempts = attempts + 1, last_error = ?, next_attempt_at = ?
-                WHERE id = ? AND dirty
+                UPDATE license_grant SET dirty = TRUE, attempts = attempts + 1, last_error = ?, next_attempt_at = ?
+                WHERE id = ?
                 """).params(error, utc(next), grant.id()).update();
     }
 
@@ -513,6 +521,15 @@ public class Ledger implements LedgerWriter {
                 .params(source, number).update();
         jdbc.sql("SELECT source FROM grant_lock WHERE source = ? AND grant_number = ? FOR UPDATE")
                 .params(source, number).query(String.class).single();
+    }
+
+    /**
+     * Whoever records what a call did may have lost the lease meanwhile, and another worker may have finished the grant
+     * without knowing of it. Otherwise the grant is still due anyway, and {@link #synced} ends that.
+     */
+    private void dueAgain(final Grant grant) {
+        jdbc.sql("UPDATE license_grant SET dirty = TRUE, next_attempt_at = NULL WHERE id = ?").param(grant.id())
+                .update();
     }
 
     private boolean insertUnit(final Grant grant, final int n, final UnitState state, final String reason) {

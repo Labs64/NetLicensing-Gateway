@@ -7,6 +7,7 @@ import java.time.Instant;
 
 import javax.sql.DataSource;
 
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Component;
 
@@ -16,14 +17,17 @@ import com.labs64.netlicensing.gateway.support.Jdbc;
 @Component
 public class Lease {
 
-    /** Twice as long as a call to NetLicensing can take, as it is renewed before each. */
-    private static final Duration LENGTH = Duration.ofSeconds(60);
+    private static final Duration SHORTEST = Duration.ofSeconds(60);
     private static final String NAME = "worker";
 
     private final JdbcClient jdbc;
+    private final Duration length;
 
-    public Lease(final DataSource dataSource) {
+    /** @param timeout how long a call to NetLicensing can take; the lease is renewed before each */
+    public Lease(final DataSource dataSource, @Value("${gateway.netlicensing.timeout}") final Duration timeout) {
         this.jdbc = Jdbc.client(dataSource);
+        final Duration twoCalls = timeout.multipliedBy(2);
+        this.length = twoCalls.compareTo(SHORTEST) > 0 ? twoCalls : SHORTEST;
     }
 
     /**
@@ -33,9 +37,14 @@ public class Lease {
      */
     public boolean acquire(final String owner, final Instant now) {
         return jdbc.sql("UPDATE lease SET owner = ?, expires_at = ? WHERE name = ? AND (owner = ? OR expires_at <= ?)")
-                .params(owner, utc(now.plus(LENGTH)), NAME, owner, utc(now)).update() == 1
+                .params(owner, utc(now.plus(length)), NAME, owner, utc(now)).update() == 1
                 || jdbc.sql("INSERT INTO lease (name, owner, expires_at) VALUES (?, ?, ?) ON CONFLICT DO NOTHING")
-                        .params(NAME, owner, utc(now.plus(LENGTH))).update() == 1;
+                        .params(NAME, owner, utc(now.plus(length))).update() == 1;
+    }
+
+    /** Longer than a call to NetLicensing can take. */
+    Duration length() {
+        return length;
     }
 
     /** Does nothing if another owner has it. */

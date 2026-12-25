@@ -11,6 +11,6 @@ class GrantSyncPostgresTest extends GrantSyncTest {
 
     @Override
     DataSource database() {
-        return Databases.postgresWithLockTimeout();
+        return Databases.postgres();
     }
 }
