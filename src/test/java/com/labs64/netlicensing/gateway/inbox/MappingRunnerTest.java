@@ -388,6 +388,20 @@ class MappingRunnerTest {
         assertThat(nlic.licenses).containsOnlyKeys("o2");
     }
 
+    @Test
+    void aLostClaimIsLoggedWithoutItsKey(final CapturedOutput output) {
+        renew("o1", true);
+        renew("o1", true);
+        renew("o2", false);
+        assertThat(output.getAll()).doesNotContain("already claimed");
+
+        renew("o2", true);
+
+        assertThat(output.getAll().lines().filter(line -> line.contains("already claimed"))).singleElement()
+                .asString().contains("WARN").endsWith("source=demo event=evt-1 type=renew already claimed by another: "
+                        + "demo.yaml:" + line("claim: { key: event.period"));
+    }
+
     private void renew(final String order, final boolean ok) {
         process("renew", Map.of("acc", "acc1", "ok", ok, "period", "2026-12", "order", order, "p", "a"));
     }

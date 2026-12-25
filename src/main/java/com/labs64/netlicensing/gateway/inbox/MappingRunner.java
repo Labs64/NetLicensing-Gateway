@@ -110,8 +110,7 @@ public class MappingRunner {
         private void run(final Step step, final Map<String, Object> variables, final Loop loop) {
             switch (step) {
                 case Step.ForEach forEach -> forEach(forEach, variables, loop);
-                case Step.Claim claim -> variables.put(claim.as(),
-                        ledger.claim(name, text(claim.key(), variables), text(claim.by(), variables)));
+                case Step.Claim claim -> claim(claim, variables);
                 case Step.EnsureLicensee ensure -> ensure(ensure, variables);
                 case Step.SetLicenseeProperty set -> {
                     final String number = text(set.number(), variables);
@@ -126,6 +125,17 @@ public class MappingRunner {
                 }
                 case Step.CreateLicense create -> create(create, variables);
                 case Step.DeactivateLicense deactivate -> deactivate(deactivate, variables, loop.matchGroup());
+            }
+        }
+
+        /** A lost claim usually means that there is no license, so it has to be findable when a buyer asks. */
+        private void claim(final Step.Claim step, final Map<String, Object> variables) {
+            final boolean mine = ledger.claim(name, text(step.key(), variables), text(step.by(), variables));
+            variables.put(step.as(), mine);
+            if (!mine) {
+                // without the key, which may be anything the source sent
+                LOG.warn("source={} event={} type={} already claimed by another: {}", name, mask(event.id()),
+                        mask(event.type()), step.key().location());
             }
         }
 
