@@ -1,12 +1,15 @@
 package com.labs64.netlicensing.gateway.config;
 
 import java.io.IOException;
+import java.nio.charset.CharacterCodingException;
 import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
+import java.util.TreeSet;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -20,6 +23,8 @@ import org.springframework.core.env.MutablePropertySources;
 import org.springframework.core.env.StandardEnvironment;
 import org.springframework.core.env.SystemEnvironmentPropertySource;
 
+import com.labs64.netlicensing.gateway.support.SafeLog;
+
 /**
  * Settings from environment variables and from files, as Docker and Kubernetes provide secrets: a file named like a
  * variable sets it, unless the variable is there. Spring's own config tree does not take such names for what is only
@@ -32,7 +37,7 @@ public class SecretFiles implements EnvironmentPostProcessor {
     private static final String VARIABLES = StandardEnvironment.SYSTEM_ENVIRONMENT_PROPERTY_SOURCE_NAME;
     /** Spring treats a source as environment variables if its name ends like this. */
     private static final String SOURCE = "secretFiles-" + VARIABLES;
-    /** Leaves out what else may be there, such as the directories of Kubernetes. */
+    /** How a file has to be named. */
     private static final Pattern VARIABLE = Pattern.compile("[A-Z][A-Z0-9_]*");
     /** The start of a placeholder up to its brace. */
     private static final Pattern DOLLAR = Pattern.compile("\\\\*\\$(?=\\{)");
@@ -83,16 +88,25 @@ public class SecretFiles implements EnvironmentPostProcessor {
 
     private Map<String, Object> read() {
         final Map<String, Object> values = new TreeMap<>();
-        try (DirectoryStream<Path> files = Files.newDirectoryStream(directory, SecretFiles::isSetting)) {
+        final Set<String> ignored = new TreeSet<>();
+        try (DirectoryStream<Path> files = Files.newDirectoryStream(directory, Files::isRegularFile)) {
             for (final Path file : files) {
+                final String name = file.getFileName().toString();
+                if (!VARIABLE.matcher(name).matches()) {
+                    ignored.add(SafeLog.mask(name));
+                    continue;
+                }
                 final String content = content(file);
                 if (!content.isBlank()) {
-                    values.put(file.getFileName().toString(),
-                            literal(LAST_NEWLINE.matcher(content).replaceFirst("")));
+                    values.put(name, literal(LAST_NEWLINE.matcher(content).replaceFirst("")));
                 }
             }
         } catch (final IOException e) {
             throw new IllegalStateException("Cannot read the directory " + directory, e);
+        }
+        if (!ignored.isEmpty()) {
+            log.info("Ignored files in " + directory + ", as the name of a setting has only capitals, digits and _: "
+                    + ignored);
         }
         return values;
     }
@@ -111,15 +125,13 @@ public class SecretFiles implements EnvironmentPostProcessor {
         });
     }
 
-    private static boolean isSetting(final Path file) {
-        return VARIABLE.matcher(file.getFileName().toString()).matches() && Files.isRegularFile(file);
-    }
-
     private static String content(final Path file) {
         try {
             return Files.readString(file);
+        } catch (final CharacterCodingException e) {
+            throw new IllegalStateException(file + " is not UTF-8 text", e);
         } catch (final IOException e) {
-            throw new IllegalStateException("Cannot read " + file + " as text. The user of the Gateway, 10001 in the "
+            throw new IllegalStateException("Cannot read " + file + ". The user of the Gateway, 10001 in the "
                     + "image, needs the right to read it.", e);
         }
     }

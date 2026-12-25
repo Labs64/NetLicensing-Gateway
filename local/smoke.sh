@@ -1,9 +1,7 @@
 #!/usr/bin/env bash
-# Builds the image and checks it the way a vendor runs it: with plain Docker, next to a fake NetLicensing API and a
-# fake CRM. Needs Docker, curl and openssl.
-# Usage: local/smoke.sh [check...]    runs all checks, or those named, such as check_postgres
-#
-# Everything it starts has the name of this run and a free port, and is removed at the end, also after a failure.
+# Builds the image and checks it with Docker, next to a fake NetLicensing and a fake CRM. Removes what it has started.
+# Needs Docker, curl and openssl.
+# Usage: local/smoke.sh [check...]    all checks, or those named, such as check_postgres
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -21,6 +19,8 @@ FILES=$(mktemp -d "$PWD/target/$RUN.XXXXXX")
 chmod 755 "$FILES"
 
 clean_up() {
+    # a second Ctrl-C must not cut it off
+    trap '' INT TERM
     trap - EXIT
     containers=$(docker ps -aq --filter "label=run=$RUN") || true
     # -v: also the volumes without a name that some images ask for
@@ -145,13 +145,15 @@ created() {
 # the checks
 
 check_order_restart_refund() {
+    local log
     volume shop
     gateway shop -v "$RUN-shop:/data"
     expect "$(docker exec "$RUN-shop" id -u)" 10001 "user"
     send shop shop "$(event shop/order-paid.json order)"
     wait_for 3 "licenses of the order" created order
     wait_for "0 0 1" "purchases waiting, failed and done" purchases shop
-    expect_not_in "$(docker logs "$RUN-shop" 2>&1)" "not a mounted volume" "warns although there is a volume"
+    log=$(docker logs "$RUN-shop" 2>&1)
+    expect_not_in "$log" "not a mounted volume" "warns although there is a volume"
 
     docker rm -f "$RUN-shop" >/dev/null
     gateway shop -v "$RUN-shop:/data"

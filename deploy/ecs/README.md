@@ -20,9 +20,12 @@ checked for valid JSON and against the AWS documentation, so try it with a test 
 3. **Roles.** See below.
 4. **Log group.** Create `/ecs/gateway-<VENDOR>`. The Gateway reports problems as `ERROR` lines, once per hour while any
    are open, which suits an alarm on a metric filter.
-5. **Network.** The tasks accept port 8080 from the load balancer only, and reach PostgreSQL, NetLicensing, your targets
-   and the AWS services by HTTPS.
-6. **Service.** The target group checks `/actuator/health`. Two tasks are fine: both receive events, one of them works.
+5. **Network.** The tasks accept port 8080 from the load balancer only. They reach PostgreSQL, and by HTTPS
+   NetLicensing, your targets, the AWS services and `ghcr.io`, where the image comes from. In a private subnet that
+   takes a NAT gateway. In a public one, add `assignPublicIp=ENABLED` to the network configuration below; without it
+   the image cannot be pulled.
+6. **Service.** The target group has the target type `ip` and checks `/actuator/health`. Two tasks are fine: both
+   receive events, one of them works.
 
 ```bash
 aws ecs register-task-definition --cli-input-json file://deploy/ecs/task-definition.json
@@ -55,10 +58,16 @@ The commands are described in [docs/operations.md](../../docs/operations.md). Wi
 
 ## Why it is set like this
 
-- `readonlyRootFilesystem` is `false` because ECS Exec does not work with a read-only file system. If you can do without
-  the commands, set it to `true` and leave out `--enable-execute-command`. The Gateway then still needs a `/tmp` that
-  user 10001 can write to. Fargate has no `tmpfs`, and a volume there belongs to root unless the image declares it, so
-  build an image of your own with `VOLUME /tmp`.
+- `readonlyRootFilesystem` is `false` because
+  [ECS Exec needs a writable one](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/ecs-exec.html), and the
+  commands go through ECS Exec. If you can do without them, set it to `true`, leave out `--enable-execute-command` and
+  give the Gateway a `/tmp` in memory, which
+  [Fargate offers since January 2026](https://aws.amazon.com/about-aws/whats-new/2026/01/amazon-ecs-tmpfs-mounts-aws-fargate-managed-instances):
+
+  ```json
+  "linuxParameters": { "initProcessEnabled": true, "tmpfs": [{ "containerPath": "/tmp", "size": 64 }] }
+  ```
+
 - `stopTimeout` is 90 seconds because a stop waits for the running call to NetLicensing, at most 60 seconds or twice
   `NETLICENSING_TIMEOUT`. Fargate allows up to 120. What is cut off is done again by the next task, nothing is lost.
 - `initProcessEnabled` cleans up after ECS Exec.

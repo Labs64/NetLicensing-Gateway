@@ -234,6 +234,38 @@ class SecretFilesTest {
     }
 
     @Test
+    void aFileThatIsNotUtf8SaysSo() throws IOException {
+        final Path file = Files.write(dir.resolve("SHOP_SECRET"), new byte[] { 'p', 'w', -1 });
+
+        assertThatThrownBy(() -> environment(dir)).isInstanceOf(IllegalStateException.class)
+                .hasMessage(file + " is not UTF-8 text");
+    }
+
+    /** Otherwise nothing would tell why the setting is missing. */
+    @Test
+    void ignoredFilesAreNamed(final CapturedOutput output) throws IOException {
+        file("netlicensing_api_key", "private-1");
+        file("Shop-Secret", "private-2");
+        file("a\nb", "private-3");
+        Files.createDirectories(dir.resolve("kubernetes.io/serviceaccount"));
+        Files.createDirectory(dir.resolve("..data"));
+
+        assertThat(setting("gateway.netlicensing.api-key")).isEmpty();
+
+        assertThat(output.getAll()).containsOnlyOnce("Ignored files in " + dir)
+                .contains("[Shop-Secret, a_b, netlicensing_api_key]")
+                .doesNotContain("private", "kubernetes.io", "..data");
+    }
+
+    @Test
+    void nothingIsSaidWithoutIgnoredFiles(final CapturedOutput output) throws IOException {
+        file("NETLICENSING_API_KEY", "key-1");
+        environment(dir);
+
+        assertThat(output.getAll()).doesNotContain("Ignored files");
+    }
+
+    @Test
     void namesAreLoggedAndValuesAreNot(final CapturedOutput output) throws IOException {
         file("NETLICENSING_API_KEY", "private-1");
         Files.write(dir.resolve("SHOP_SECRET"), new byte[] { 'p', 'r', 'i', 'v', 'a', 't', 'e', -1 });
