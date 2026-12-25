@@ -373,8 +373,11 @@ abstract class AdoptionTest {
     }
 
     @Test
-    void aSourceThatIsNotEnabledDoesNotCount() {
-        sync = syncWith(nlic, Map.of("s", source("secret", "", null, null), "t", source("", "a=E0", null, null)));
+    void aSourceThatIsNotConfiguredDoesNotCount() {
+        // the entry of a shipped source that is not used: every value is blank
+        final GatewayProperties.Source unused =
+                new GatewayProperties.Source("", "", "", List.of(), false, null, null);
+        sync = syncWith(nlic, Map.of("s", source("secret", "", null, null), "t", unused));
         existing("c1", "o1-a-1");
 
         refund("r1", null);

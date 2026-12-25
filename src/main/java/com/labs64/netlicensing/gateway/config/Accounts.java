@@ -2,8 +2,11 @@ package com.labs64.netlicensing.gateway.config;
 
 import static com.labs64.netlicensing.gateway.config.SourceRegistry.hasText;
 
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import org.springframework.stereotype.Component;
 
@@ -13,6 +16,9 @@ import com.labs64.netlicensing.gateway.mapping.MappingException;
 /** The NetLicensing account of each source: its own key and URL, otherwise the global ones. */
 @Component
 public class Accounts {
+
+    /** Scheme, authority and the rest. Not {@code java.net.URI}, which finds no host in a name with an underscore. */
+    private static final Pattern URL = Pattern.compile("([A-Za-z][A-Za-z0-9+.-]*)://([^/?#]*)(.*)");
 
     private final GatewayProperties properties;
 
@@ -29,7 +35,7 @@ public class Accounts {
     public Account of(final String source) {
         final Map<String, GatewayProperties.Source> sources = properties.sources();
         final GatewayProperties.Source settings = sources == null ? null : sources.get(source);
-        if (settings != null && (hasText(settings.productNumber()) || hasText(settings.secret()))) {
+        if (settings != null && isConfigured(settings)) {
             final Account account = account(settings, properties.netlicensing());
             if (hasText(account.baseUrl()) && hasText(account.apiKey())) {
                 return account;
@@ -50,15 +56,31 @@ public class Accounts {
         }
     }
 
+    /** The base URL in one spelling: scheme and host have no case, a default port means the same as none. */
     private String url(final String source) {
-        return of(source).baseUrl().strip().replaceAll("/+$", "");
+        final String url = of(source).baseUrl().strip().replaceAll("/+$", "");
+        final Matcher parts = URL.matcher(url);
+        if (!parts.matches()) {
+            return url;
+        }
+        final String scheme = parts.group(1).toLowerCase(Locale.ROOT);
+        String authority = parts.group(2).toLowerCase(Locale.ROOT);
+        final String defaultPort = "https".equals(scheme) ? ":443" : "http".equals(scheme) ? ":80" : null;
+        if (defaultPort != null && authority.endsWith(defaultPort)) {
+            authority = authority.substring(0, authority.length() - defaultPort.length());
+        }
+        return scheme + "://" + authority + parts.group(3);
     }
 
-    /** Whether no other source that is enabled may share its licenses. */
+    /** Whether no other configured source may share its licenses. */
     public boolean isAlone(final String source) {
         return properties.sources().entrySet().stream()
-                .filter(other -> !other.getKey().equals(source) && hasText(other.getValue().secret()))
+                .filter(other -> !other.getKey().equals(source) && isConfigured(other.getValue()))
                 .noneMatch(other -> mayShareLicenses(source, other.getKey()));
+    }
+
+    private static boolean isConfigured(final GatewayProperties.Source settings) {
+        return hasText(settings.productNumber()) || hasText(settings.secret());
     }
 
     /** The license template that the source maps the product to; empty if it has no product map or not this product. */

@@ -7,6 +7,8 @@ import java.util.List;
 import java.util.Map;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import com.labs64.netlicensing.gateway.licensing.Account;
 
@@ -68,14 +70,34 @@ class AccountsTest {
         assertThat(accounts.mayShareLicenses("a", "gone")).as("nobody knows").isTrue();
     }
 
+    @ParameterizedTest
+    @CsvSource({ "https://nlic.test/core,https://NLIC.Test/core,true",
+            "https://nlic.test/core,HTTPS://nlic.test/core,true",
+            "https://nlic.test/core,https://nlic.test:443/core,true",
+            "http://nlic.test,http://nlic.test:80/,true",
+            "http://my_nlic:8080/core,HTTP://My_Nlic:8080/core,true",
+            "https://nlic.test/core,https://nlic.test/Core,false",
+            "https://nlic.test/core,https://nlic.test:80/core,false",
+            "https://nlic.test/core,https://nlic.test:8443/core,false",
+            "https://nlic.test/core,http://nlic.test/core,false" })
+    void theSameServerIsRecognisedHoweverItsUrlIsWritten(final String url, final String other, final boolean same) {
+        final Accounts accounts = accounts(Map.of("a", source("s", "P1", null, url),
+                "b", source("s", "P1", null, other)));
+
+        assertThat(accounts.mayShareLicenses("a", "b")).isEqualTo(same);
+    }
+
     @Test
-    void aSourceIsAloneIfNoOtherEnabledOneMayShareItsLicenses() {
+    void aSourceIsAloneIfNoOtherConfiguredOneMayShareItsLicenses() {
         final GatewayProperties.Source demo = source("s", "P1", null, null);
 
         assertThat(accounts(demo).isAlone("demo")).isTrue();
-        assertThat(accounts(Map.of("demo", demo, "off", source(" ", "P1", null, null),
+        assertThat(accounts(Map.of("demo", demo, "off", source(" ", " ", null, null),
                 "elsewhere", source("s", "P1", null, "http://own"))).isAlone("demo")).isTrue();
         assertThat(accounts(Map.of("demo", demo, "on", source("s", "P1", "own", null))).isAlone("demo")).isFalse();
+        // a source written in Java runs without a secret
+        assertThat(accounts(Map.of("demo", demo, "java", source(null, "P1", null, null))).isAlone("demo")).isFalse();
+        assertThat(accounts(Map.of("demo", demo, "keyed", source("s", null, null, null))).isAlone("demo")).isFalse();
     }
 
     @Test
