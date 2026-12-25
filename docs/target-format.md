@@ -23,7 +23,7 @@ on:
 | `target` | Name; lower-case letters, digits, hyphens |
 | `auth` | `standard-webhooks` (default) or `{ type: header, header: H }`, see [Messages](#messages) |
 | `on` | Change type to `{ when, send }`, both optional; `{}` sends every change of that type in full |
-| `when` | The change is sent only if this is true |
+| `when` | The change is sent only if this is true. A value that is neither true nor false is an error, as in `send` |
 | `send` | The fields of the message. Without it, the message is the whole change |
 
 `when` and the values in `send` are [CEL](https://cel.dev) expressions with one variable, `change`. A literal text needs
@@ -82,5 +82,7 @@ Each message is JSON, sent with `POST`. The header `webhook-id` holds the id of 
 - A message can arrive more than once. Use `webhook-id` to drop repetitions.
 - The changes of one license arrive in order; a later one waits until the earlier one is delivered or given up.
   Otherwise the order is not promised.
+- `when` is checked again before each attempt. A change that is no longer wanted by then, because the file was changed,
+  is dropped.
 - A target that is switched on hears about changes from then on. If one is switched off, what still waits for it is
   kept for 7 days after the change.

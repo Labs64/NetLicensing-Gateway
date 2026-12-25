@@ -2,6 +2,9 @@ package com.labs64.netlicensing.gateway.out;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.lang.reflect.Proxy;
+import java.sql.Connection;
+import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.OffsetDateTime;
@@ -21,6 +24,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.jdbc.datasource.DelegatingDataSource;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import com.labs64.netlicensing.gateway.inbox.ExampleInbox;
@@ -467,6 +471,45 @@ abstract class OutboxTest {
 
         deliverAll(outbox(crm), "crm", NOW.plus(WEEK));
         assertThat(crm.heard()).as("the target is back").containsExactly("license.created o2-1");
+    }
+
+    /** The target answers right after the deliveries of all finished changes were deleted. */
+    @Test
+    void aDeliveryThatEndsDuringTheCleanupKeepsItsChange() {
+        create("o1");
+        create("o2");
+        final Outbox outbox = outbox(crm, chat);
+        outbox.dispatch();
+        deliverAll(outbox, "chat", NOW);
+        outbox.deliverNext("crm", NOW);
+        final Outbox cleanup = FakeTarget.outbox(beforeStatement("DELETE FROM change_log",
+                () -> outbox.deliverNext("crm", NOW)), crm, chat);
+
+        cleanup.deleteDelivered(NOW.plus(WEEK));
+
+        assertThat(states("crm")).containsExactly("DONE");
+        assertThat(jdbc.sql("SELECT license FROM change_log").query(String.class).list()).containsExactly("o2-1");
+
+        outbox.deleteDelivered(NOW.plus(WEEK));
+        assertThat(count("delivery")).isZero();
+        assertThat(count("change_log")).isZero();
+    }
+
+    /** The same database, but something else happens right before a statement. */
+    private DataSource beforeStatement(final String start, final Runnable other) {
+        return new DelegatingDataSource(database) {
+            @Override
+            public Connection getConnection() throws SQLException {
+                final Connection connection = super.getConnection();
+                return (Connection) Proxy.newProxyInstance(getClass().getClassLoader(),
+                        new Class<?>[] { Connection.class }, (proxy, method, args) -> {
+                            if ("prepareStatement".equals(method.getName()) && args[0].toString().startsWith(start)) {
+                                CompletableFuture.runAsync(other).get(30, TimeUnit.SECONDS);
+                            }
+                            return method.invoke(connection, args);
+                        });
+            }
+        };
     }
 
     private void at(final String license, final Instant time) {

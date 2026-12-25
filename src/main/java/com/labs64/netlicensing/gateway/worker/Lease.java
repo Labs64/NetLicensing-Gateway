@@ -43,13 +43,12 @@ public class Lease {
     }
 
     /**
-     * Renews the lease but never takes a free one, which only one thread of an owner should do.
-     *
-     * @return false if the owner does not have it
+     * Whether the owner has the lease and keeps it for longer than the given time. Does not renew it: threads beside
+     * the worker would keep it alive when the worker itself hangs.
      */
-    public boolean renew(final String owner, final Instant now) {
-        return jdbc.sql("UPDATE lease SET expires_at = ? WHERE name = ? AND owner = ?")
-                .params(utc(now.plus(length)), NAME, owner).update() == 1;
+    public boolean holds(final String owner, final Instant now, final Duration left) {
+        return jdbc.sql("SELECT EXISTS (SELECT 1 FROM lease WHERE name = ? AND owner = ? AND expires_at > ?)")
+                .params(NAME, owner, utc(now.plus(left))).query(Boolean.class).single();
     }
 
     /** Longer than a call to NetLicensing can take. */

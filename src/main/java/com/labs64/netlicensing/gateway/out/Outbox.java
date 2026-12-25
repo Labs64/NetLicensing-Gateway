@@ -232,13 +232,17 @@ public class Outbox {
 
     /** Deletes the changes recorded by then that have nothing left to deliver. */
     public void deleteDelivered(final Instant before) {
-        final String delivered = """
-                (SELECT c.seq FROM change_log c WHERE c.dispatched AND c.created_at <= ? AND NOT EXISTS
-                    (SELECT 1 FROM delivery d WHERE d.change_seq = c.seq AND d.state IN ('WAITING', 'FAILED')))
-                """;
         transaction.executeWithoutResult(status -> {
-            jdbc.sql("DELETE FROM delivery WHERE change_seq IN " + delivered).param(utc(before)).update();
-            jdbc.sql("DELETE FROM change_log WHERE seq IN " + delivered).param(utc(before)).update();
+            jdbc.sql("""
+                    DELETE FROM delivery WHERE change_seq IN
+                        (SELECT c.seq FROM change_log c WHERE c.dispatched AND c.created_at <= ? AND NOT EXISTS
+                            (SELECT 1 FROM delivery d WHERE d.change_seq = c.seq AND d.state IN ('WAITING', 'FAILED')))
+                    """).param(utc(before)).update();
+            // a delivery may have ended since: then its rows are still there, and the next time deletes them all
+            jdbc.sql("""
+                    DELETE FROM change_log WHERE dispatched AND created_at <= ? AND NOT EXISTS
+                        (SELECT 1 FROM delivery d WHERE d.change_seq = change_log.seq)
+                    """).param(utc(before)).update();
         });
     }
 

@@ -8,12 +8,14 @@ import java.sql.Connection;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -513,6 +515,97 @@ abstract class WorkerTest {
         jdbc.sql("DELETE FROM lease").update();
         container.worker.wake();
         await().atMost(LONG).until(() -> crm.changes.size() == 2);
+    }
+
+    /** Creates the first license at once and waits with the second one until it is allowed to go on. */
+    private static final class HangingLicensing extends InMemoryLicensing {
+
+        final CountDownLatch called = new CountDownLatch(1);
+        final CountDownLatch answered = new CountDownLatch(1);
+
+        @Override
+        public CreateResult createLicense(final Account account, final String licenseeNumber,
+                final String templateNumber, final String number, final Map<String, String> properties) {
+            if (number.endsWith("-2")) {
+                called.countDown();
+                try {
+                    answered.await(60, TimeUnit.SECONDS);
+                } catch (final InterruptedException e) {
+                    throw new IllegalStateException(e);
+                }
+            }
+            return super.createLicense(account, licenseeNumber, templateNumber, number, properties);
+        }
+    }
+
+    @Test
+    void deliveriesGoOnDuringALongCallButDoNotKeepTheLeaseOfAHungWorker() throws Exception {
+        final HangingLicensing hanging = new HangingLicensing();
+        final SlowTarget slow = new SlowTarget();
+        final Ledger ledger = new Ledger(database);
+        ledger.report(new Problem("k1", "event", "s", "evt-1", "r"), true);
+        final Container container = new Container("a", hanging, slow).started();
+        assertThat(slow.called.await(30, TimeUnit.SECONDS)).isTrue();
+        ledger.report(new Problem("k2", "event", "s", "evt-2", "r"), true);
+        ledger.report(new Problem("k3", "event", "s", "evt-3", "r"), true);
+        container.worker.wake();
+        await().atMost(LONG).until(() -> count("delivery") == 3);
+        container.shop.buy("o1", "a", 2);
+        assertThat(hanging.called.await(30, TimeUnit.SECONDS)).isTrue();
+        final Instant expires = expiry();
+
+        slow.answered.countDown();
+        await().atMost(LONG).until(() -> slow.changes.size() == 3);
+        assertThat(expiry()).as("only the worker renews the lease").isEqualTo(expires);
+
+        // the call has taken so long that a delivery could outlast the lease
+        jdbc.sql("UPDATE lease SET expires_at = CURRENT_TIMESTAMP + INTERVAL '9' SECOND").update();
+        ledger.report(new Problem("k4", "event", "s", "evt-4", "r"), true);
+        FakeTarget.outbox(database, slow).dispatch();
+        await().during(Duration.ofSeconds(6)).atMost(Duration.ofSeconds(8)).until(() -> slow.changes.size() == 3);
+
+        hanging.answered.countDown();
+        await().atMost(LONG).until(() -> slow.changes.size() == 6);
+    }
+
+    private Instant expiry() {
+        return jdbc.sql("SELECT expires_at FROM lease").query(OffsetDateTime.class).single().toInstant();
+    }
+
+    @Test
+    void anIdleWorkerRenewsTheLeaseLongBeforeItsDeliveriesNeedIt() {
+        new Container("a", nlic).started();
+        await().atMost(LONG).until(() -> count("lease") == 1);
+        final Instant first = expiry();
+
+        // one pause between two looks, of 60 seconds that it lasts
+        await().atMost(Duration.ofSeconds(7)).until(() -> expiry().isAfter(first));
+    }
+
+    @Test
+    void eachTargetHasOneThreadAlsoAfterTheLeaseWasLostAndRegained() {
+        final Set<Thread> threads = ConcurrentHashMap.newKeySet();
+        final Lease watched = new Lease(database, CALL) {
+            @Override
+            public boolean holds(final String owner, final Instant now, final Duration left) {
+                threads.add(Thread.currentThread());
+                return super.holds(owner, now, left);
+            }
+        };
+        final FakeTarget crm = new FakeTarget("crm");
+        final FakeTarget chat = new FakeTarget("chat");
+        final Container container = new Container(database, "a", watched, nlic, crm, chat).started();
+        container.shop.buy("o1", "a", 1);
+        await().atMost(LONG).until(() -> crm.changes.size() == 1 && chat.changes.size() == 1);
+
+        jdbc.sql("UPDATE lease SET owner = 'other'").update();
+        container.shop.buy("o2", "a", 1);
+        await().during(Duration.ofSeconds(1)).atMost(Duration.ofSeconds(3)).until(() -> crm.changes.size() == 1);
+        jdbc.sql("DELETE FROM lease").update();
+        container.worker.wake();
+        await().atMost(LONG).until(() -> crm.changes.size() == 2 && chat.changes.size() == 2);
+
+        assertThat(threads).extracting(Thread::getName).containsExactlyInAnyOrder("target crm", "target chat");
     }
 
     /** What the ledger recorded before a stop is delivered after the next start, without another event. */

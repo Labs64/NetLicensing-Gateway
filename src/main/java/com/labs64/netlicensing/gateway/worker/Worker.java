@@ -68,7 +68,8 @@ public class Worker implements SmartLifecycle {
         this.lease = lease;
         this.housekeeping = housekeeping;
         this.deliveryTimeout = deliveryTimeout;
-        this.deliveries = new Deliveries(outbox, () -> lease.renew(owner, Instant.now()), () -> stopping);
+        this.deliveries = new Deliveries(outbox,
+                () -> lease.holds(owner, Instant.now(), ChangeTarget.TIMEOUT), () -> stopping);
         inbox.onSaved(this::wake);
         sync.beforeEachCall(this::requireLease);
         outbox.onDispatched(deliveries::wake);

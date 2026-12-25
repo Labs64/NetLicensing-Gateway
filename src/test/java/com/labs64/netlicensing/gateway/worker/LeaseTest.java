@@ -63,6 +63,18 @@ abstract class LeaseTest {
     }
 
     @Test
+    void onlyItsOwnerHoldsItAndOnlyIfEnoughOfItIsLeft() {
+        assertThat(lease.holds("a", NOW, Duration.ofSeconds(10))).as("nobody has it").isFalse();
+        lease.acquire("a", NOW);
+
+        assertThat(lease.holds("a", NOW.plusMillis(49_999), Duration.ofSeconds(10))).isTrue();
+        assertThat(lease.holds("a", NOW.plusSeconds(50), Duration.ofSeconds(10))).isFalse();
+        assertThat(lease.holds("b", NOW, Duration.ofSeconds(10))).isFalse();
+
+        assertThat(lease.acquire("b", NOW.plusSeconds(60))).as("asking does not renew it").isTrue();
+    }
+
+    @Test
     void onlyTheOwnerCanGiveItUp() {
         lease.acquire("a", NOW);
 

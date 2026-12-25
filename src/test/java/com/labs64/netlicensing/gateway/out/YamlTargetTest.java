@@ -202,6 +202,18 @@ class YamlTargetTest {
         assertThat(requests()).isEmpty();
     }
 
+    /** Otherwise the change would never be sent, and nobody would know why. */
+    @ParameterizedTest
+    @ValueSource(strings = { "change.license", "1", "null", "\"true\"" })
+    void aConditionThatIsNeitherTrueNorFalseIsAFailureThatNamesItsPlace(final String condition) {
+        final YamlTarget target = target("target: a\non:\n  license.created:\n    when: '" + condition + "'\n");
+
+        assertThatThrownBy(() -> target.wants(LINKED)).isInstanceOf(RuntimeException.class);
+        assertThatThrownBy(() -> target.deliver(LINKED)).isInstanceOf(DeliveryException.class)
+                .hasMessage("t.yaml:4").hasNoCause();
+        assertThat(requests()).isEmpty();
+    }
+
     @Test
     void aLargeAnswerIsIgnored() {
         CRM.stubFor(post(anyUrl()).willReturn(aResponse().withStatus(200).withBody("x".repeat(5_000_000))));

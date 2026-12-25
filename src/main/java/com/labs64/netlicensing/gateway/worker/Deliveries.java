@@ -25,7 +25,7 @@ final class Deliveries {
     private final BooleanSupplier stopping;
     private volatile List<Server> servers = List.of();
 
-    /** @param holdsLease asked before each delivery */
+    /** @param holdsLease whether the lease lasts for another delivery; asked before each */
     Deliveries(final Outbox outbox, final BooleanSupplier holdsLease, final BooleanSupplier stopping) {
         this.outbox = outbox;
         this.holdsLease = holdsLease;

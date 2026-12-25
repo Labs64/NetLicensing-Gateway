@@ -26,10 +26,16 @@ public record TargetFile(String name, String authHeader, Map<String, Rule> on) {
     public record Rule(Expression when, Map<String, Expression> send) {
     }
 
-    /** @throws ExpressionException if the condition cannot be evaluated */
+    /** @throws ExpressionException if the condition cannot be evaluated or is neither true nor false */
     public boolean wants(final Change change) {
         final Rule rule = on.get(change.type());
-        return rule != null && (rule.when() == null || Boolean.TRUE.equals(rule.when().eval(variables(change))));
+        if (rule == null || rule.when() == null) {
+            return rule != null;
+        }
+        if (rule.when().eval(variables(change)) instanceof Boolean wanted) {
+            return wanted;
+        }
+        throw new ExpressionException(rule.when().location());
     }
 
     /**
