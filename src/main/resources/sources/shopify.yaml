@@ -1,0 +1,41 @@
+# Shopify webhooks: subscribe to "orders/paid" and "refunds/create", format JSON. The secret is the client secret of
+# your app. A product is matched by its SKU.
+source: shopify
+verify: { type: hmac-sha256, header: X-Shopify-Hmac-Sha256, encoding: base64 }
+events:
+  id: event.id
+  # Shopify names the topic in a header only, so the type is told from the body
+  type: >-
+    has(event.order_id) && has(event.refund_line_items) ? "refunds/create"
+    : (has(event.financial_status) && event.financial_status == "paid" ? "orders/paid" : "other")
+  skip: >-
+    !config.acceptTestEvents && ((has(event.test) && event.test)
+    || (has(event.transactions) && event.transactions.exists(t, has(t.test) && t.test)))
+on:
+
+  # An order without a customer fails: there is nobody to license. Lines without a SKU need no license.
+  orders/paid:
+    - licensee.ensure:
+        number: string(event.customer.id)
+        alias: 'has(event.email) ? event.email : ""'
+    - forEach: event.line_items
+      as: item
+      do:
+        - license.create:
+            licensee: string(event.customer.id)
+            number: '"shopify-" + string(event.id) + "-" + string(item.id)'
+            product: item.sku
+            quantity: item.quantity
+          when: has(item.sku) && item.sku != ""
+
+  # Only returned items: a refund of money alone names none and changes nothing.
+  refunds/create:
+    - forEach: event.refund_line_items
+      as: line
+      do:
+        - license.deactivate:
+            number: '"shopify-" + string(event.order_id) + "-" + string(line.line_item_id)'
+            product: line.line_item.sku
+            units: line.quantity
+            reason: string(event.id)
+          when: has(line.line_item) && has(line.line_item.sku) && line.line_item.sku != ""

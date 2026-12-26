@@ -60,6 +60,22 @@ gateway:
       products: ${FASTSPRING_PRODUCTS:}
       ignored-products: ${FASTSPRING_IGNORED_PRODUCTS:}
       accept-test-events: ${FASTSPRING_ACCEPT_TEST_EVENTS:false}
+    shopify:
+      secret: ${SHOPIFY_WEBHOOK_SECRET:}
+      product-number: ${SHOPIFY_PRODUCT_NUMBER:}
+      products: ${SHOPIFY_PRODUCTS:}
+      ignored-products: ${SHOPIFY_IGNORED_PRODUCTS:}
+      accept-test-events: ${SHOPIFY_ACCEPT_TEST_EVENTS:false}
+    woocommerce:
+      secret: ${WOOCOMMERCE_WEBHOOK_SECRET:}
+      product-number: ${WOOCOMMERCE_PRODUCT_NUMBER:}
+      products: ${WOOCOMMERCE_PRODUCTS:}
+      ignored-products: ${WOOCOMMERCE_IGNORED_PRODUCTS:}
+    chargebee:
+      secret: ${CHARGEBEE_WEBHOOK_AUTH:}
+      product-number: ${CHARGEBEE_PRODUCT_NUMBER:}
+      products: ${CHARGEBEE_PRODUCTS:}
+      ignored-products: ${CHARGEBEE_IGNORED_PRODUCTS:}
     example:
       secret: ${EXAMPLE_TOKEN:}
       product-number: ${EXAMPLE_PRODUCT_NUMBER:}

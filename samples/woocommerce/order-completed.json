@@ -1,0 +1,12 @@
+{
+  "id": 1001,
+  "status": "completed",
+  "date_completed": "2026-12-01T10:00:00",
+  "customer_id": 42,
+  "billing": { "email": "jane@example.com" },
+  "line_items": [
+    { "id": 11, "sku": "pro-monthly", "quantity": 2 },
+    { "id": 12, "sku": "cloud-storage", "quantity": 1 }
+  ],
+  "refunds": []
+}

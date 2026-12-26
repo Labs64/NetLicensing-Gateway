@@ -39,6 +39,14 @@ compose() {
 
 # tools of the checks
 
+# build <docker build option...>: quiet, unless it fails
+build() {
+    docker build --progress=plain "$@" >"$FILES/build.log" 2>&1 || {
+        cat "$FILES/build.log" >&2
+        fail "docker build"
+    }
+}
+
 fail() {
     echo "FAIL: $1" >&2
     exit 1
@@ -296,7 +304,7 @@ FROM $IMAGE
 COPY mappings/ /mappings/
 ENV GATEWAY_MAPPINGS_DIR=/mappings
 EOF
-    docker build -q -t "$DERIVED" "$FILES/derived" >/dev/null
+    build -t "$DERIVED" "$FILES/derived"
 
     # no server, no settings, only the image
     expect_in "$(docker run --rm --label "run=$RUN" --entrypoint gateway -v "$PWD/samples:/samples:ro" "$DERIVED" \
@@ -311,7 +319,7 @@ EOF
     wait_for 2 "licenses" created derived
 }
 
-# The sandbox of the README, with all four sources.
+# The sandbox of the README, with every shipped source.
 check_compose() {
     compose up --detach --wait --quiet-pull >/dev/null 2>&1 || fail "docker compose up: $(compose logs 2>&1)"
     local url FAKE
@@ -321,13 +329,17 @@ check_compose() {
     expect "$(./local/send-event.sh example samples/example/purchase.txt "$url")" 200 "example purchase"
     expect "$(./local/send-event.sh shop samples/shop/order-paid.json "$url")" 200 "shop order"
     expect "$(./local/send-event.sh billing samples/billing/charge-paid.json "$url")" 200 "billing charge"
+    expect "$(./local/send-event.sh shopify samples/shopify/order-paid.json "$url")" 200 "Shopify order"
+    expect "$(./local/send-event.sh woocommerce samples/woocommerce/order-completed.json "$url")" 200 "WooCommerce order"
+    expect "$(./local/send-event.sh chargebee samples/chargebee/payment-succeeded.json "$url")" 200 "Chargebee payment"
     expect "$(FASTSPRING_WEBHOOK_SECRET=wrong ./local/send-event.sh fastspring \
         samples/fastspring/order-completed.json "$url")" 401 "bad signature"
     expect "$(SHOP_SECRET=wrong ./local/send-event.sh shop samples/shop/order-paid.json "$url")" 401 \
         "bad standard-webhooks signature"
     expect "$(curl -s -o /dev/null -w '%{http_code}' "$url/fastspring/log/P001")" 404 "old log endpoint"
-    # 5 from the FastSpring order, 2 from the example purchase, 3 from the shop order, 2 from the billing charge
-    wait_for 12 "licenses" requests "$API/license" number=
+    # 5 from the FastSpring order, 2 from the example purchase, 3 from the shop order, 2 from the billing charge,
+    # 3 each from Shopify, WooCommerce and Chargebee
+    wait_for 21 "licenses" requests "$API/license" number=
 }
 
 ALL="check_order_restart_refund check_signed_changes check_kill check_second_container check_without_volume
@@ -336,7 +348,7 @@ ALL="check_order_restart_refund check_signed_changes check_kill check_second_con
 trap clean_up EXIT
 trap 'exit 130' INT TERM
 
-docker build -q -t "$IMAGE" . >/dev/null
+build -t "$IMAGE" .
 docker network create --label "run=$RUN" "$RUN" >/dev/null
 docker run -d --name "$RUN-fake" --label "run=$RUN" --network "$RUN" --network-alias fake -p 127.0.0.1::8080 \
     -v "$PWD/local/wiremock:/home/wiremock:ro" "$WIREMOCK" >/dev/null

@@ -158,6 +158,35 @@ class FastSpringMappingTest {
         assertThat(fs.nlic.licenses).hasSize(5);
     }
 
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "\"order\": { | \"order\": { \"isScsProratedOrder\": true,",
+            "\"items\": [ | \"items\": [ { \"product\": \"x\", \"proratedItemProratedCharge\": 12.5 },",
+            "\"items\": [ | \"items\": [ { \"product\": \"x\", \"proratedItemCreditAmount\": 3 }," })
+    void aChargeForAPlanChangeCreatesNothingAndLeavesThePeriodFree(final String from, final String to) {
+        fs.send(sample("order-completed"));
+        final String proration = charge("ord-9", 2).replace(from, to);
+        assertThat(proration).isNotEqualTo(charge("ord-9", 2));
+
+        fs.send(proration);
+        assertThat(fs.nlic.licenses).hasSize(5);
+
+        fs.send(charge("ord-2", 2));
+        assertThat(fs.nlic.licenses).hasSize(7).containsKeys("ord-2-pro-monthly-1");
+    }
+
+    @Test
+    void theFallbackProductMayBeAnExpandedObject() {
+        fs.send(sample("order-completed"));
+        final String body = charge("ord-4", 2).replace("\"subscription\": \"sub-1\"", "\"subscription\": \"other\"")
+                .replaceAll("\"product\": \"pro-monthly\",(\\s*\"quantity\": 2,?\\s*\"sequence\")",
+                        "\"product\": {\"product\": \"pro-monthly\"},$1");
+
+        fs.send(body);
+
+        assertThat(fs.nlic.licenses).containsKeys("ord-4-pro-monthly-1");
+    }
+
     @Test
     void knownLimitAMidPeriodChargeBeforeTheRenewalTakesItsPeriod() {
         fs.send(sample("order-completed"));
@@ -165,7 +194,7 @@ class FastSpringMappingTest {
         fs.send(charge("ord-9", 2).replace("\"quantity\": 2", "\"quantity\": 1"));
         fs.send(charge("ord-2", 2).replace("\"quantity\": 2", "\"quantity\": 5"));
 
-        // the 5 of the renewal would be right, but nothing in the event tells a mid-period charge from a renewal
+        // the 5 of the renewal would be right, but this charge does not carry the marks of a plan change
         assertThat(fs.nlic.activeLicenses()).hasSize(6).contains("ord-9-pro-monthly-1")
                 .noneMatch(license -> license.startsWith("ord-2"));
     }
@@ -194,12 +223,26 @@ class FastSpringMappingTest {
 
     @ParameterizedTest
     @CsvSource({ "order-completed,return-created", "return-created,order-completed" })
-    void aPartialRefundLeavesTheOtherUnitsWhateverComesFirst(final String first, final String second) {
+    void aFullRefundOfOneItemLeavesTheOthersWhateverComesFirst(final String first, final String second) {
         fs.send(sample(first));
         fs.send(sample(second));
 
-        assertThat(fs.nlic.activeLicenses()).containsExactly("ord-1-cloud-storage-1", "ord-1-cloud-storage-2",
-                "ord-1-pro-monthly-1", "ord-1-pro-monthly-2");
+        assertThat(fs.nlic.activeLicenses()).containsExactly("ord-1-pro-monthly-1", "ord-1-pro-monthly-2");
+        assertThat(fs.problems()).isEmpty();
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "Full Refund | Partial Refund",
+            "\"refundSourceComponent\": \"refund\" | \"refundSourceComponent\": \"subscription_plan_change\"" })
+    void anAmountOnlyOrPlanChangeRefundChangesNothing(final String from, final String to) {
+        fs.send(sample("order-completed"));
+        final String body = sample("return-created").replace(from, to);
+        assertThat(body).isNotEqualTo(sample("return-created"));
+
+        fs.send(body);
+
+        assertThat(fs.nlic.activeLicenses()).hasSize(5);
         assertThat(fs.problems()).isEmpty();
     }
 
@@ -261,26 +304,25 @@ class FastSpringMappingTest {
     }
 
     @Test
-    void partialReturnDeactivatesTheReturnedQuantityOnce() {
+    void aReturnSentTwiceDeactivatesTheItemOnce() {
         fs.send(sample("order-completed"));
 
         fs.send(sample("return-created"));
         fs.send(sample("return-created"));
 
-        assertThat(fs.nlic.activeLicenses()).hasSize(4).doesNotContain("ord-1-cloud-storage-3");
+        assertThat(fs.nlic.activeLicenses()).containsExactly("ord-1-pro-monthly-1", "ord-1-pro-monthly-2");
     }
 
     @Test
-    void aReturnThatListsAProductOnTwoLinesFailsAndDeactivatesNothing() {
+    void aReturnThatListsAProductOnTwoLinesDeactivatesTheItem() {
         fs.send(sample("order-completed"));
         final String twoLines = sample("return-created").replaceAll("(?s)(\\{\\s*\"product\".*?\\})", "$1, $1");
         assertThat(twoLines.split("\"cloud-storage\"", -1)).hasSize(3);
 
-        assertThatThrownBy(() -> fs.send(twoLines)).isInstanceOf(EventFailedException.class)
-                .hasMessageContaining("twice");
+        fs.send(twoLines);
 
-        assertThat(fs.revokedProducts()).isEmpty();
-        assertThat(fs.nlic.activeLicenses()).hasSize(5);
+        assertThat(fs.nlic.activeLicenses()).containsExactly("ord-1-pro-monthly-1", "ord-1-pro-monthly-2");
+        assertThat(fs.problems()).isEmpty();
     }
 
     @Test
@@ -293,7 +335,7 @@ class FastSpringMappingTest {
 
         fs.send(sample("return-created"));
         fs.send(sample("return-created"));
-        assertThat(fs.nlic.activeLicenses()).containsExactly("ord-1-cloud-storage-1");
+        assertThat(fs.nlic.activeLicenses()).isEmpty();
         assertThat(fs.problems()).isEmpty();
 
         fs.send(sample("chargeback-created"));

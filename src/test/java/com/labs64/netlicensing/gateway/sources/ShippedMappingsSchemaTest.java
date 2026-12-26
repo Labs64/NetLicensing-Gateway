@@ -58,7 +58,7 @@ class ShippedMappingsSchemaTest {
                 files++;
             }
         }
-        assertThat(files).isEqualTo(4);
+        assertThat(files).isEqualTo(7);
     }
 
     @Test

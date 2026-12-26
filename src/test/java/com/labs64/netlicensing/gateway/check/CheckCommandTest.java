@@ -92,12 +92,12 @@ class CheckCommandTest {
         final String refund = Files.readString(Path.of("samples/fastspring/return-created.json")).strip();
         final int first = order.indexOf('{', 1);
         final Path both = directory.resolve("both.json");
-        // the refund first, so that the last license is looked up without being created
+        // the refund first, so that the existing license is looked up without being created
         Files.writeString(both, refund.substring(0, refund.lastIndexOf(']')) + "," + order.substring(first));
 
-        assertThat(check("check", FASTSPRING, both.toString(), "--existing", "ord-1-cloud-storage-3")).isZero();
-        assertThat(output()).contains("create license ord-1-cloud-storage-2",
-                "deactivate license ord-1-cloud-storage-3").doesNotContain("Failed");
+        assertThat(check("check", FASTSPRING, both.toString(), "--existing", "ord-1-cloud-storage-1")).isZero();
+        assertThat(output()).contains("create license ord-1-pro-monthly-1",
+                "deactivate license ord-1-cloud-storage-1").doesNotContain("create license ord-1-cloud", "Failed");
     }
 
     @Test

@@ -1,8 +1,10 @@
-<img src="https://repository-images.githubusercontent.com/73901823/f634b580-38ce-11eb-8e5f-71b6f1e79d3b">
+<p align="center"><img src="assets/netlicensing-gateway-hero.svg" alt="NetLicensing Gateway: your shop sends an order, the Gateway creates the license in NetLicensing and your app validates it. A refund deactivates it, and your other systems are told about each change."></p>
 
 # Labs64 NetLicensing Gateway
 
 [![CI](https://github.com/Labs64/NetLicensing-Gateway/actions/workflows/ci.yml/badge.svg)](https://github.com/Labs64/NetLicensing-Gateway/actions/workflows/ci.yml)
+[![NetLicensing Gateway Docker image](https://img.shields.io/badge/Docker-labs64%2Fnetlicensing--gateway-0db7ed.svg)](https://hub.docker.com/r/labs64/netlicensing-gateway)
+[![📖 Documentation](https://img.shields.io/badge/📖%20Documentation-Wiki-AB6543.svg)](https://netlicensing.io/wiki/gateway)
 [![NetLicensing](https://img.shields.io/badge/NetLicensing-IO-E14817.svg?logo=NetLicensing)](https://netlicensing.io)
 
 The Gateway keeps the licenses in [NetLicensing](https://netlicensing.io) in line with what your customers bought.
@@ -15,15 +17,24 @@ The Gateway keeps the licenses in [NetLicensing](https://netlicensing.io) in lin
 Each system is described by one YAML file: a [mapping file](docs/mapping-format.md) for what comes in, a
 [target file](docs/target-format.md) for what goes out. A new system usually needs no Java.
 
-These are included:
+## Connect your platform
 
-| File | Direction | For |
-|---|---|---|
-| [`fastspring`](src/main/resources/sources/fastspring.yaml) | IN | FastSpring webhooks: purchase, renewal, refund, chargeback |
-| [`shop`](src/main/resources/sources/shop.yaml) | IN | Any shop that can send [this JSON](docs/mapping-format.md#generic-shop-and-billing), directly or through a tool |
-| [`billing`](src/main/resources/sources/billing.yaml) | IN | The same for subscriptions |
-| [`example`](src/main/resources/sources/example.yaml) | IN | A form post with a shared token, the smallest file to copy |
-| [`webhook`](src/main/resources/targets/webhook.yaml) | OUT | Every change, for tools such as [n8n, Make and Zapier](docs/target-format.md#n8n-make-and-zapier) |
+| Source | Platform | Events | Setup |
+|---|---|---|---|
+| [`chargebee`](src/main/resources/sources/chargebee.yaml) | Chargebee | payment, full refund | [Chargebee](docs/platforms.md#chargebee) |
+| [`fastspring`](src/main/resources/sources/fastspring.yaml) | FastSpring | purchase, renewal, refund, chargeback | [FastSpring](docs/platforms.md#fastspring) |
+| [`shopify`](src/main/resources/sources/shopify.yaml) | Shopify | paid order, returned items | [Shopify](docs/platforms.md#shopify) |
+| [`woocommerce`](src/main/resources/sources/woocommerce.yaml) | WooCommerce | completed, refunded, cancelled order | [WooCommerce](docs/platforms.md#woocommerce) |
+| [`shop`](src/main/resources/sources/shop.yaml) | Any shop that can send [this JSON](docs/mapping-format.md#generic-shop-and-billing), directly or through a tool | purchase, refund | |
+| [`billing`](src/main/resources/sources/billing.yaml) | The same for subscriptions | charge, refund, chargeback, end | |
+| [`example`](src/main/resources/sources/example.yaml) | A form post with a shared token, the smallest file to copy | purchase, refund | |
+
+For telling other systems, [`webhook`](src/main/resources/targets/webhook.yaml) sends every change, for tools such as
+[n8n, Make and Zapier](docs/target-format.md#n8n-make-and-zapier).
+
+Is your platform missing? Describe it in a [mapping file](docs/mapping-format.md), or send its events through a tool to
+`shop` or `billing`. The [billing platform guides](https://netlicensing.io/wiki/billing-platforms) say how many of them
+sign their webhooks and which events matter.
 
 ## Try it locally
 
@@ -32,9 +43,9 @@ NetLicensing, so no accounts are needed:
 
 ```bash
 docker compose up --build --detach --wait
-local/send-event.sh fastspring samples/fastspring/order-completed.json
+local/send-event.sh shop samples/shop/order-paid.json
 docker compose exec gateway gateway status
-docker compose exec gateway gateway explain ord-1-pro-monthly
+docker compose exec gateway gateway explain ord-1-pro
 docker compose down --volumes
 ```
 
@@ -47,10 +58,12 @@ Run one Gateway per vendor. Put your settings in a file that is not committed, f
 
 ```bash
 NETLICENSING_API_KEY=your-netlicensing-api-key
-FASTSPRING_WEBHOOK_SECRET=the-hmac-secret-you-set-in-fastspring
-FASTSPRING_PRODUCT_NUMBER=your-netlicensing-product-number
-FASTSPRING_PRODUCTS=fastspring-product-path=license-template-number,another-path=another-template
+SHOP_SECRET=the-secret-your-shop-signs-with
+SHOP_PRODUCT_NUMBER=your-netlicensing-product-number
+SHOP_PRODUCTS=your-product-id=license-template-number,another-id=another-template
 ```
+
+This switches the source `shop` on. For another platform, set [its variables](#sources) instead or as well.
 
 ```bash
 docker run -d --name gateway -p 8080:8080 --env-file gateway.env -v gateway-data:/data --stop-timeout 90 \
@@ -61,7 +74,7 @@ To build the image yourself, use `docker build -t netlicensing-gateway .` and th
 
 - **Keep the volume.** `/data` holds what was bought and which licenses exist. To run several containers, use
   [PostgreSQL](docs/operations.md#storage) instead of the volume.
-- **Put the Gateway behind HTTPS.** Events arrive at `/webhooks/<source>`, for example `/webhooks/fastspring`.
+- **Put the Gateway behind HTTPS.** Events arrive at `/webhooks/<source>`, for example `/webhooks/shop`.
   `-p 8080:8080` offers plain HTTP on every network interface. If the HTTPS proxy runs on the same host, use
   `-p 127.0.0.1:8080:8080` instead.
 - `GET /actuator/health` reports whether the Gateway and its database are up.
@@ -74,21 +87,32 @@ secret. To change a setting, [replace the container](docs/operations.md#changing
 
 | Variable | Meaning |
 |---|---|
-| `NETLICENSING_API_KEY` | API key that may create and update licensees and licenses |
+| `NETLICENSING_API_KEY` | API key with the role Operation (`ROLE_APIKEY_OPERATION`) or higher |
 | `NETLICENSING_BASE_URL` | Default `https://go.netlicensing.io/core/v2/rest` |
 | `NETLICENSING_TIMEOUT` | Limit for one NetLicensing call, default `30s` |
-| `FASTSPRING_WEBHOOK_SECRET` | The webhook's HMAC SHA256 secret |
-| `FASTSPRING_PRODUCT_NUMBER` | NetLicensing product that receives the licensees |
-| `FASTSPRING_PRODUCTS` | `id=template,id=template`: FastSpring product path to license template number |
-| `FASTSPRING_IGNORED_PRODUCTS` | Products you sell that need no license, separated by commas |
-| `FASTSPRING_ACCEPT_TEST_EVENTS` | Default `false`; `true` to process test orders |
-| `SHOP_SECRET`, `SHOP_PRODUCT_NUMBER`, `SHOP_PRODUCTS`, `SHOP_IGNORED_PRODUCTS` | The same for `shop` |
-| `BILLING_SECRET`, `BILLING_PRODUCT_NUMBER`, `BILLING_PRODUCTS`, `BILLING_IGNORED_PRODUCTS` | The same for `billing` |
-| `EXAMPLE_TOKEN`, `EXAMPLE_PRODUCT_NUMBER`, `EXAMPLE_PRODUCTS` | The same for `example` |
 | `WEBHOOK_URL`, `WEBHOOK_SECRET` | Address and secret of the target `webhook` |
 | `GATEWAY_MAPPINGS_DIR` | Directory with your own mapping and target files |
 | `GATEWAY_DATABASE_URL`, `GATEWAY_DATABASE_USER`, `GATEWAY_DATABASE_PASSWORD` | [PostgreSQL](docs/operations.md#storage) instead of the volume |
 | `GATEWAY_EVENT_RETENTION` | Days to keep the content of events, default `30` |
+
+#### Sources
+
+Each source has these variables:
+
+| Source | Secret | Product number, product map, ignored products |
+|---|---|---|
+| `chargebee` | `CHARGEBEE_WEBHOOK_AUTH` | `CHARGEBEE_PRODUCT_NUMBER`, `CHARGEBEE_PRODUCTS`, `CHARGEBEE_IGNORED_PRODUCTS` |
+| `fastspring` | `FASTSPRING_WEBHOOK_SECRET` | `FASTSPRING_PRODUCT_NUMBER`, `FASTSPRING_PRODUCTS`, `FASTSPRING_IGNORED_PRODUCTS` |
+| `shopify` | `SHOPIFY_WEBHOOK_SECRET` | `SHOPIFY_PRODUCT_NUMBER`, `SHOPIFY_PRODUCTS`, `SHOPIFY_IGNORED_PRODUCTS` |
+| `woocommerce` | `WOOCOMMERCE_WEBHOOK_SECRET` | `WOOCOMMERCE_PRODUCT_NUMBER`, `WOOCOMMERCE_PRODUCTS`, `WOOCOMMERCE_IGNORED_PRODUCTS` |
+| `shop` | `SHOP_SECRET` | `SHOP_PRODUCT_NUMBER`, `SHOP_PRODUCTS`, `SHOP_IGNORED_PRODUCTS` |
+| `billing` | `BILLING_SECRET` | `BILLING_PRODUCT_NUMBER`, `BILLING_PRODUCTS`, `BILLING_IGNORED_PRODUCTS` |
+| `example` | `EXAMPLE_TOKEN` | `EXAMPLE_PRODUCT_NUMBER`, `EXAMPLE_PRODUCTS` |
+
+- `..._PRODUCT_NUMBER` is the NetLicensing product that receives the licensees.
+- `..._PRODUCTS` is `id=template,id=template`: the platform's product id to license template number.
+- `..._IGNORED_PRODUCTS` lists products you sell that need no license, separated by commas.
+- `FASTSPRING_ACCEPT_TEST_EVENTS` and `SHOPIFY_ACCEPT_TEST_EVENTS` are `false` by default; `true` processes test orders.
 
 A source of your own, say `myshop`, has `GATEWAY_SOURCES_MYSHOP_SECRET`, `GATEWAY_SOURCES_MYSHOP_PRODUCTNUMBER`,
 `GATEWAY_SOURCES_MYSHOP_PRODUCTS` and `GATEWAY_SOURCES_MYSHOP_IGNOREDPRODUCTS`. A target of your own, say `mycrm`, has
@@ -127,47 +151,14 @@ Events hold data of your buyers, such as e-mail addresses. The Gateway deletes t
 was applied. [What is stored and for how long](docs/operations.md#buyer-data) has the details. The database is not
 encrypted, so keep it on an encrypted disk.
 
-## FastSpring
-
-In FastSpring, add a webhook with:
-
-- URL `https://your-host/webhooks/fastspring`
-- an HMAC SHA256 secret (the same value as `FASTSPRING_WEBHOOK_SECRET`)
-- **webhook expansion on**
-- events `order.completed`, `subscription.charge.completed`, `return.created`, `chargeback.created`
-
-What happens:
-
-- The licensee number is the FastSpring account id, its alias the buyer's e-mail. Your application validates with
-  either; no license key is sent at checkout.
-- Buying three of a product creates three licenses, numbered `<order>-<product>-1` to `-3`.
-- A renewal creates licenses once per billing period. Trials get no license until the first charge.
-- Subscription add-ons are licensed and renewed with their subscription.
-- A return deactivates as many licenses as were returned; a money-only partial refund of one item deactivates it.
-- A chargeback deactivates the whole order, as far as its products are still in `FASTSPRING_PRODUCTS`.
-- A product that is neither mapped nor ignored fails the event. Add it to the settings and
-  [replace the container](docs/operations.md#changing-settings): failed events are then applied again.
-- If a buyer's e-mail already belongs to another licensee, the licenses wait until you have decided in NetLicensing
-  which licensee keeps it.
-
-Known limits:
-
-- **Changes in the middle of a period.** Licenses are created once per billing period. A charge for seats added in
-  between creates none, and the log warns `already claimed by another`. Create these licenses by hand.
-- **Such a charge arriving too early.** The Gateway takes it for a renewal. If it arrives before the renewal of
-  its period, it is licensed and the renewal is not. If it arrives before the first order, both are licensed.
-- **A period that is paid again, or a renewal that failed.** A period can stay without a license, and `gateway status`
-  shows nothing: see [One license per billing period](docs/mapping-format.md#one-license-per-billing-period).
-- **A refund of such a charge** is reported as `purchase not found`, as there is no license to take back. You can
-  [dismiss](docs/operations.md#commands) it.
-- **Co-term group renewals** (`subscription.group.charge.completed`) are not handled.
-
 ## Upgrading
 
 - **From 3.0:** the Gateway now needs a volume or PostgreSQL. Read
   [Upgrading from 3.0](docs/operations.md#upgrading-from-30) first.
 - **From 2.x:** 3.0 was a rewrite. The MyCommerce connector, the FastSpring "remote server request" and the `/log`
   endpoints are gone. **Rotate every API key that was used with a 2.x connector:** 2.x wrote them into its logs.
+  Before you switch, remove the remote server request fulfillment from your FastSpring products: orders wait while it
+  fails. No license key is sent at checkout any more.
 
 ## Working with AI assistants
 

@@ -96,7 +96,15 @@ public class NetLicensingAdapter implements Licensing {
         final License license = new LicenseImpl();
         license.setNumber(number);
         license.setActive(true);
+        license.setHidden(null); // left to the license template
         properties.forEach(license::addProperty);
+        // the client takes these two through their setters only and drops them as properties
+        if (properties.containsKey("name")) {
+            license.setName(properties.get("name"));
+        }
+        if (properties.containsKey("hidden")) {
+            license.setHidden(Boolean.valueOf(properties.get("hidden")));
+        }
         return create(() -> LicenseService.create(context(account), licenseeNumber, templateNumber, null, license));
     }
 

@@ -169,7 +169,7 @@ Samples are in `samples/shop/` and `samples/billing/`.
 ## Try a mapping
 
 ```bash
-java -jar target/gateway.jar check src/main/resources/sources/fastspring.yaml samples/fastspring/order-completed.json
+java -jar target/gateway.jar check src/main/resources/sources/shop.yaml samples/shop/order-paid.json
 ```
 
 It prints the writes it would make, and what is left waiting for its purchase.

@@ -82,6 +82,20 @@ class NetLicensingAdapterTest {
                 "licenseTemplateNumber=E1", "startDate=now", "active=true");
     }
 
+    @Test
+    void visibilityAndNameOfANewLicenseComeFromTheTemplateUnlessTheMappingSetsThem() {
+        NLIC.stubFor(post(urlPathEqualTo("/core/v2/rest/license"))
+                .willReturn(NlicStubs.error(400, "DuplicateEntityException", "exists")));
+
+        adapter.createLicense(account(), "L1", "E1", "N1", Map.of());
+        adapter.createLicense(account(), "L1", "E1", "N2", Map.of("name", "Seat", "hidden", "true"));
+
+        final var forms = NLIC.findAll(postRequestedFor(urlPathEqualTo("/core/v2/rest/license"))).stream()
+                .map(request -> URLDecoder.decode(request.getBodyAsString(), StandardCharsets.UTF_8)).toList();
+        assertThat(forms.get(0)).doesNotContain("hidden=", "name=");
+        assertThat(forms.get(1)).contains("name=Seat", "hidden=true");
+    }
+
     private static String form(final String path) {
         final String body = NLIC.findAll(postRequestedFor(urlPathEqualTo(path))).getFirst().getBodyAsString();
         return URLDecoder.decode(body, StandardCharsets.UTF_8);

@@ -23,7 +23,7 @@ No case changes core code. If yours seems to, stop and ask.
 2. Agree on the facts: which id becomes the licensee number, which the license number, how products map to license
    templates, what a refund and a renewal look like, and which id tells one refund from another.
 3. Copy the closest file in `src/main/resources/sources/`: `example.yaml` (form, token), `shop.yaml` or `billing.yaml`
-   (JSON, Standard Webhooks), `fastspring.yaml` (JSON, HMAC, batches). The format is in `docs/mapping-format.md`.
+   (JSON, Standard Webhooks), `shopify.yaml` or `woocommerce.yaml` (JSON, HMAC), `fastspring.yaml` (JSON, HMAC, batches). The format is in `docs/mapping-format.md`.
 4. Check it offline after `mvn -B package -DskipTests`:
    `java -jar target/gateway.jar check src/main/resources/sources/example.yaml samples/example/purchase.txt`
    with your file and sample. Add `--products` and `--existing` as needed.

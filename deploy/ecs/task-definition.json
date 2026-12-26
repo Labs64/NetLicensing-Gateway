@@ -16,13 +16,13 @@
       "environment": [
         { "name": "GATEWAY_DATABASE_URL", "value": "jdbc:postgresql://<DATABASE_HOST>:5432/gateway_<VENDOR>?sslmode=require" },
         { "name": "GATEWAY_DATABASE_USER", "value": "gateway_<VENDOR>" },
-        { "name": "FASTSPRING_PRODUCT_NUMBER", "value": "<NETLICENSING_PRODUCT_NUMBER>" },
-        { "name": "FASTSPRING_PRODUCTS", "value": "<FASTSPRING_PRODUCT>=<LICENSE_TEMPLATE_NUMBER>" }
+        { "name": "SHOP_PRODUCT_NUMBER", "value": "<NETLICENSING_PRODUCT_NUMBER>" },
+        { "name": "SHOP_PRODUCTS", "value": "<PRODUCT>=<LICENSE_TEMPLATE_NUMBER>" }
       ],
       "secrets": [
         { "name": "GATEWAY_DATABASE_PASSWORD", "valueFrom": "<SECRET_ARN>:GATEWAY_DATABASE_PASSWORD::" },
         { "name": "NETLICENSING_API_KEY", "valueFrom": "<SECRET_ARN>:NETLICENSING_API_KEY::" },
-        { "name": "FASTSPRING_WEBHOOK_SECRET", "valueFrom": "<SECRET_ARN>:FASTSPRING_WEBHOOK_SECRET::" }
+        { "name": "SHOP_SECRET", "valueFrom": "<SECRET_ARN>:SHOP_SECRET::" }
       ],
       "readonlyRootFilesystem": false,
       "linuxParameters": { "initProcessEnabled": true },

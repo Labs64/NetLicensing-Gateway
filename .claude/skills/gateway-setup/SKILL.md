@@ -1,6 +1,6 @@
 ---
 name: gateway-setup
-description: Use when deploying the Gateway for a vendor or connecting FastSpring, another source or a webhook target to it.
+description: Use when deploying the Gateway for a vendor or connecting a shop or billing platform or a webhook target to it.
 ---
 
 # Set up a deployment
@@ -20,14 +20,12 @@ themselves.
 6. Start it with the command under "Run it", behind HTTPS.
 7. `GET /actuator/health` returns `UP`. The log says `Enabled sources: [...]` and `Enabled targets: [...]` with the
    right names, and does not warn that `/data` is not a mounted volume.
-8. In FastSpring create the webhook as `README.md` lists it, with expansion **on**.
-9. Prove it: with `FASTSPRING_ACCEPT_TEST_EVENTS=true`, place a test order. `gateway status` counts one purchase as done
-   and `gateway events` shows the event as applied. Look at the licensee in NetLicensing and, with a target, at
-   `gateway targets`.
-   Then the user sets it back to `false` and replaces the container as described under "Changing settings" in
-   `docs/operations.md`; `docker restart` would keep the old value, and test orders would go on creating licenses. Check
-   it: `docker exec <container> printenv FASTSPRING_ACCEPT_TEST_EVENTS` prints `false`, and `gateway events` shows
-   another test order as `ignored`.
+8. In the platform, create the webhook as `docs/platforms.md` describes for it.
+9. Prove it: place a test order. FastSpring and Shopify mark it as a test, so first set the source's
+   `..._ACCEPT_TEST_EVENTS=true`. `gateway status` counts one purchase as done and `gateway events` shows the event as
+   applied. Look at the licensee in NetLicensing and, with a target, at `gateway targets`.
+   Then the user sets the variable back to `false` and replaces the container as described under "Changing settings" in
+   `docs/operations.md`; `docker restart` would keep the old value, and test orders would go on creating licenses.
 10. Agree on who looks at `gateway status`, or set an alarm on `ERROR` in the log: the source no longer reports problems.
 
 To upgrade from 3.0, follow "Upgrading from 3.0" in `docs/operations.md` first.

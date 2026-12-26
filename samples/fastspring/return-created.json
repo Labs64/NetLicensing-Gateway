@@ -8,6 +8,7 @@
       "created": 1700000000000,
       "data": {
         "return": "ret-1",
+        "refundSourceComponent": "refund",
         "original": {
           "id": "ord-1",
           "order": "ord-1"
@@ -21,7 +22,7 @@
         "items": [
           {
             "product": "cloud-storage",
-            "quantity": 1,
+            "quantity": 3,
             "refundType": "Full Refund"
           }
         ]

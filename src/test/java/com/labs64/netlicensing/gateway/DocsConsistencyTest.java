@@ -32,7 +32,7 @@ import tools.jackson.databind.json.JsonMapper;
 class DocsConsistencyTest {
 
     private static final List<String> DOCS = List.of("README.md", "CONTRIBUTING.md", "AGENTS.md",
-            "docs/mapping-format.md", "docs/target-format.md", "docs/operations.md",
+            "docs/mapping-format.md", "docs/target-format.md", "docs/operations.md", "docs/platforms.md",
             "deploy/ecs/README.md",
             ".claude/skills/gateway-add-source/SKILL.md",
             ".claude/skills/gateway-setup/SKILL.md", ".claude/skills/gateway-troubleshoot/SKILL.md",
@@ -40,7 +40,7 @@ class DocsConsistencyTest {
 
     /** Where a vendor looks for a setting. */
     private static final List<String> SETTINGS = List.of("README.md", "docs/operations.md", "docs/mapping-format.md",
-            "docs/target-format.md");
+            "docs/target-format.md", "docs/platforms.md");
 
     /** In "gateway gateway status" the first one is the container; printenv is a program in it. */
     private static final Pattern COMMAND = Pattern.compile("\\bgateway (?!gateway |printenv )([a-z]+)");
@@ -52,7 +52,7 @@ class DocsConsistencyTest {
             "(?<![\\w/.-])((?:src|local|deploy|docker|samples|schema|docs|\\.claude|\\.github)/[\\w./-]*[\\w-])");
 
     private static final Pattern VARIABLE = Pattern.compile(
-            "\\b((?:NETLICENSING|FASTSPRING|EXAMPLE|SHOP|BILLING|WEBHOOK|GATEWAY)_[A-Z_]*[A-Z])\\b");
+            "\\b((?:NETLICENSING|FASTSPRING|SHOPIFY|WOOCOMMERCE|CHARGEBEE|EXAMPLE|SHOP|BILLING|WEBHOOK|GATEWAY)_[A-Z_]*[A-Z])\\b");
 
     private static String read(final String file) throws IOException {
         return Files.readString(Path.of(file));
@@ -173,7 +173,8 @@ class DocsConsistencyTest {
     void theLocalSandboxCannotBePointedAtARealAccount() throws IOException {
         // it carries publicly known secrets, so nothing about the account or the secrets may be overridable
         assertThat(read("docker-compose.yml"))
-                .doesNotContain("${NETLICENSING", "${FASTSPRING", "${EXAMPLE", "${SHOP", "${BILLING")
+                .doesNotContain("${NETLICENSING", "${FASTSPRING", "${EXAMPLE", "${SHOP", "${BILLING", "${WOOCOMMERCE",
+                        "${CHARGEBEE")
                 .contains("http://netlicensing:8080/core/v2/rest", "127.0.0.1:");
     }
 }

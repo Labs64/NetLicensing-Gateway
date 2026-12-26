@@ -1,0 +1,91 @@
+<svg viewBox="0 0 1200 640" xmlns="http://www.w3.org/2000/svg" width="1200" height="640" role="img" aria-labelledby="t d">
+<title id="t">Labs64 NetLicensing Gateway</title>
+<desc id="d">IN: a shop sends an order to the Gateway, which creates a license in NetLicensing. The application validates it against NetLicensing. A refund deactivates it. The Gateway watches NetLicensing for changes. OUT: it tells other systems about each change.</desc>
+<defs>
+<radialGradient id="g1"><stop offset="0" stop-color="#E14817" stop-opacity=".45"/><stop offset="1" stop-color="#E14817" stop-opacity="0"/></radialGradient>
+<radialGradient id="g2"><stop offset="0" stop-color="#F2951C" stop-opacity=".22"/><stop offset="1" stop-color="#F2951C" stop-opacity="0"/></radialGradient>
+<pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse"><path d="M40 0H0V40" fill="none" stroke="#F8EDE5" stroke-opacity=".06"/></pattern>
+<filter id="glow" x="-200%" y="-200%" width="500%" height="500%"><feGaussianBlur stdDeviation="4" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+<clipPath id="win"><rect width="1200" height="640" rx="18"/></clipPath>
+<clipPath id="slot"><rect x="660" y="262" width="500" height="340"/></clipPath>
+<style>
+  .sans{font-family:Roboto,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif}
+  .mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono',monospace}
+  text{white-space:pre}
+  @media (prefers-reduced-motion: reduce){ animate, animateMotion, animateTransform{display:none} }
+</style>
+</defs>
+<g clip-path="url(#win)">
+<rect width="1200" height="640" fill="#170A05"/><rect width="1200" height="640" fill="url(#grid)"/>
+<ellipse cx="180" cy="40" rx="420" ry="300" fill="url(#g1)"/><ellipse cx="1040" cy="560" rx="360" ry="260" fill="url(#g2)"/>
+<rect width="1200" height="44" fill="#22100A"/><line x1="0" y1="44" x2="1200" y2="44" stroke="#F8EDE5" stroke-opacity=".1"/>
+<circle cx="28" cy="22" r="6" fill="#E14817"/><circle cx="50" cy="22" r="6" fill="#F2951C"/><circle cx="72" cy="22" r="6" fill="#87888A"/>
+<text x="600" y="27" class="mono" font-size="13" fill="#87888A" text-anchor="middle" letter-spacing="0.5">netlicensing-gateway · IN → NetLicensing → OUT</text>
+<text x="64" y="100" class="sans" font-size="13" fill="#F08B53" font-weight="500" letter-spacing="3.6">LABS64  ·  NETLICENSING GATEWAY</text>
+<text x="64" y="156" class="sans" font-size="48" fill="#F8EDE5" font-weight="700" letter-spacing="-1.4">Your shop sells. NetLicensing licenses.</text>
+<text x="64" y="212" class="sans" font-size="48" fill="#E14817" font-weight="700" letter-spacing="-1.4">The Gateway keeps them in step.</text>
+<text x="1136" y="212" class="mono" font-size="14" fill="#F8EDE5" fill-opacity="0.6" text-anchor="end"></text>
+<text x="64" y="256" class="mono" font-size="13" fill="#87888A" letter-spacing="2.4" font-weight="500">YOUR SYSTEMS</text>
+<text x="496" y="256" class="mono" font-size="13" fill="#F08B53" letter-spacing="2.4" font-weight="500">GATEWAY</text>
+<text x="748" y="256" class="mono" font-size="13" fill="#F08B53" letter-spacing="2.4" font-weight="500">NETLICENSING</text>
+<rect x="64" y="270" width="316" height="172" rx="14" fill="#22100A" stroke="#F8EDE5" stroke-opacity=".12"/>
+<text x="84" y="298" class="sans" font-size="17" fill="#F08B53" font-weight="700">IN</text>
+<text x="116" y="298" class="mono" font-size="12" fill="#87888A" >shop · billing · ecommerce</text>
+<g opacity="1"><animate attributeName="opacity" values="0.3;0.3;1;1;0.3;0.3" keyTimes="0.0000;0.0364;0.0591;0.9545;0.9773;1.0000" dur="11s" repeatCount="indefinite"/><rect x="80" y="312" width="284" height="54" rx="10" fill="#2b150c" stroke="#E14817"/><text x="96" y="335" class="mono" font-size="15" fill="#F8EDE5" font-weight="700">order.paid</text><text x="96" y="355" class="mono" font-size="12" fill="#F08B53" >acme bought Pro</text></g>
+<g opacity="1"><animate attributeName="opacity" values="0.3;0.3;1;1;0.3;0.3" keyTimes="0.0000;0.5091;0.5318;0.9545;0.9773;1.0000" dur="11s" repeatCount="indefinite"/><rect x="80" y="374" width="284" height="54" rx="10" fill="#2b150c" stroke="#E14817"/><text x="96" y="397" class="mono" font-size="15" fill="#F8EDE5" font-weight="700">order.refunded</text><text x="96" y="417" class="mono" font-size="12" fill="#F08B53" >acme got a refund</text></g>
+<rect x="64" y="454" width="316" height="118" rx="14" fill="#22100A" stroke="#F8EDE5" stroke-opacity=".12"/>
+<text x="84" y="482" class="sans" font-size="17" fill="#F08B53" font-weight="700">OUT</text>
+<text x="130" y="482" class="mono" font-size="12" fill="#87888A" >CRM · ERP · Automation</text>
+<g opacity="1"><animate attributeName="opacity" values="0.25;0.25;1;1;0.25;0.25" keyTimes="0.0000;0.4182;0.4409;0.9545;0.9773;1.0000" dur="11s" repeatCount="indefinite"/><rect x="80" y="496" width="284" height="28" rx="14" fill="none" stroke="#3CC47C"/><text x="222" y="515" class="mono" font-size="13" fill="#3CC47C" text-anchor="middle">license.created</text></g>
+<g opacity="1"><animate attributeName="opacity" values="0.25;0.25;1;1;0.25;0.25" keyTimes="0.0000;0.8818;0.9045;0.9545;0.9773;1.0000" dur="11s" repeatCount="indefinite"/><rect x="80" y="532" width="284" height="28" rx="14" fill="none" stroke="#E14817"/><text x="222" y="551" class="mono" font-size="13" fill="#E14817" text-anchor="middle">license.deactivated</text></g>
+<path d="M380,356 H496" fill="none" stroke="#F8EDE5" stroke-opacity=".35" stroke-width="2" stroke-dasharray="3 7"><animate attributeName="stroke-dashoffset" values="20;0" dur="1s" repeatCount="indefinite"/></path>
+<path d="M496,513 H380" fill="none" stroke="#F8EDE5" stroke-opacity=".35" stroke-width="2" stroke-dasharray="3 7"><animate attributeName="stroke-dashoffset" values="20;0" dur="1s" repeatCount="indefinite"/></path>
+<path d="M656,392 H748" fill="none" stroke="#F8EDE5" stroke-opacity=".35" stroke-width="2" stroke-dasharray="3 7"><animate attributeName="stroke-dashoffset" values="20;0" dur="1s" repeatCount="indefinite"/></path>
+<path d="M748,458 H656" fill="none" stroke="#F8EDE5" stroke-opacity=".35" stroke-width="2" stroke-dasharray="3 7"><animate attributeName="stroke-dashoffset" values="20;0" dur="1s" repeatCount="indefinite"/></path>
+<path d="M486,350 L494,356 L486,362" fill="none" stroke="#F08B53" stroke-width="2"/>
+<path d="M390,507 L382,513 L390,519" fill="none" stroke="#F08B53" stroke-width="2"/>
+<path d="M738,386 L746,392 L738,398" fill="none" stroke="#F08B53" stroke-width="2"/>
+<path d="M666,452 L658,458 L666,464" fill="none" stroke="#F08B53" stroke-width="2"/>
+<text x="438" y="342" class="mono" font-size="12" fill="#87888A" text-anchor="middle">webhook</text>
+<text x="438" y="535" class="mono" font-size="12" fill="#87888A" text-anchor="middle">signed</text>
+<text x="438" y="551" class="mono" font-size="12" fill="#87888A" text-anchor="middle">webhook</text>
+<text x="702" y="378" class="mono" font-size="12" fill="#87888A" text-anchor="middle">REST API</text>
+<text x="702" y="444" class="mono" font-size="12" fill="#87888A" text-anchor="middle">Watch</text>
+<rect x="496" y="270" width="160" height="302" rx="14" fill="#2b150c" stroke="#E14817" stroke-width="2"/>
+<g opacity="0"><animate attributeName="opacity" values="0;0;1;1;0;0;1;1;0;0" keyTimes="0.0000;0.1182;0.1291;0.2727;0.2836;0.5909;0.6018;0.7455;0.7564;1.0000" dur="11s" repeatCount="indefinite"/><rect x="508" y="292" width="136" height="56" rx="10" fill="#E14817" fill-opacity=".28"/></g>
+<text x="576" y="317" class="sans" font-size="17" fill="#F8EDE5" text-anchor="middle" font-weight="700">verify</text><text x="576" y="336" class="mono" font-size="11" fill="#87888A" text-anchor="middle">signature</text>
+<g opacity="0"><animate attributeName="opacity" values="0;0;1;1;0;0;1;1;0;0" keyTimes="0.0000;0.1382;0.1491;0.2727;0.2836;0.6109;0.6218;0.7455;0.7564;1.0000" dur="11s" repeatCount="indefinite"/><rect x="508" y="360" width="136" height="56" rx="10" fill="#E14817" fill-opacity=".28"/></g>
+<text x="576" y="385" class="sans" font-size="17" fill="#F8EDE5" text-anchor="middle" font-weight="700">save</text><text x="576" y="404" class="mono" font-size="11" fill="#87888A" text-anchor="middle">the event</text>
+<g opacity="0"><animate attributeName="opacity" values="0;0;1;1;0;0;1;1;0;0" keyTimes="0.0000;0.1582;0.1691;0.2727;0.2836;0.6309;0.6418;0.7455;0.7564;1.0000" dur="11s" repeatCount="indefinite"/><rect x="508" y="428" width="136" height="56" rx="10" fill="#E14817" fill-opacity=".28"/></g>
+<text x="576" y="453" class="sans" font-size="17" fill="#F8EDE5" text-anchor="middle" font-weight="700">apply</text><text x="576" y="472" class="mono" font-size="11" fill="#87888A" text-anchor="middle">to the ledger</text>
+<g opacity="0"><animate attributeName="opacity" values="0;0;1;1;0;0;1;1;0;0" keyTimes="0.0000;0.1782;0.1891;0.2727;0.2836;0.6509;0.6618;0.7455;0.7564;1.0000" dur="11s" repeatCount="indefinite"/><rect x="508" y="496" width="136" height="56" rx="10" fill="#E14817" fill-opacity=".28"/></g>
+<text x="576" y="521" class="sans" font-size="17" fill="#F8EDE5" text-anchor="middle" font-weight="700">sync</text><text x="576" y="540" class="mono" font-size="11" fill="#87888A" text-anchor="middle">retried until done</text>
+<rect x="748" y="270" width="388" height="302" rx="14" fill="#22100A" stroke="#E14817" stroke-width="2" stroke-opacity=".7"/>
+<rect x="790" y="282" width="304" height="14" rx="7" fill="#2b150c" stroke="#F8EDE5" stroke-opacity=".3"/>
+<clipPath id="out"><rect x="748" y="290" width="388" height="220"/></clipPath><g clip-path="url(#out)"><g><animateTransform attributeName="transform" type="translate" dur="11s" repeatCount="indefinite" values="0,-220;0,-220;0,0;0,0;0,-220" keyTimes="0;0.2273;0.3000;0.9636;1"/>
+<rect x="804" y="290" width="276" height="208" rx="6" fill="#F8EDE5" />
+<text x="942" y="316" class="mono" font-size="12" fill="#6b5a50" text-anchor="middle" letter-spacing="2">LICENSE · acme</text>
+<text x="942" y="362" class="sans" font-size="40" fill="#170A05" text-anchor="middle" font-weight="700" letter-spacing="-1">Pro Plan</text>
+<text x="942" y="386" class="mono" font-size="12" fill="#6b5a50" text-anchor="middle">ord-1-pro-monthly-1</text>
+<path d="M824,402 H1060" stroke="#170A05" stroke-opacity=".3" stroke-dasharray="4 5"/>
+<g opacity="0"><animate attributeName="opacity" values="0;0;1;1;0;0" keyTimes="0.0000;0.3000;0.3073;0.6909;0.6982;1.0000" dur="11s" repeatCount="indefinite"/><text x="942" y="448" class="sans" font-size="24" fill="#1F9D55" text-anchor="middle" font-weight="700">● active</text></g>
+<g opacity="1"><animate attributeName="opacity" values="0;0;1;1;0;0" keyTimes="0.0000;0.6909;0.6982;0.9636;0.9709;1.0000" dur="11s" repeatCount="indefinite"/><g transform="rotate(-8 942 446)"><rect x="820" y="422" width="244" height="50" rx="8" fill="none" stroke="#E14817" stroke-width="4"/><text x="942" y="457" class="sans" font-size="27" fill="#E14817" text-anchor="middle" font-weight="700" letter-spacing="2">DEACTIVATED</text></g></g>
+</g></g>
+<text x="764" y="535" class="mono" font-size="13" fill="#F8EDE5" font-weight="700">your app</text><text x="764" y="553" class="mono" font-size="12" fill="#87888A" >asks: validate</text>
+<path d="M876,540 H950" fill="none" stroke="#F8EDE5" stroke-opacity=".35" stroke-width="2" stroke-dasharray="3 7"><animate attributeName="stroke-dashoffset" values="20;0" dur="1s" repeatCount="indefinite"/></path>
+<path d="M942,534 L950,540 L942,546" fill="none" stroke="#F08B53" stroke-width="2"/>
+<rect x="958" y="522" width="162" height="36" rx="8" fill="#2b150c" />
+<g opacity="0"><animate attributeName="opacity" values="0;0;1;1;0;0" keyTimes="0.0000;0.3545;0.3636;0.7091;0.7182;1.0000" dur="11s" repeatCount="indefinite"/><rect x="958" y="522" width="162" height="36" rx="8" fill="#1F9D55" /><text x="1039" y="546" class="mono" font-size="15" fill="#fff" text-anchor="middle" font-weight="700">✓ valid: true</text></g>
+<g opacity="1"><animate attributeName="opacity" values="0;0;1;1;0;0" keyTimes="0.0000;0.7273;0.7364;0.9636;0.9727;1.0000" dur="11s" repeatCount="indefinite"/><rect x="958" y="522" width="162" height="36" rx="8" fill="#8a2a0c" /><text x="1039" y="546" class="mono" font-size="15" fill="#fff" text-anchor="middle" font-weight="700">✕ valid: false</text></g>
+<circle r="7" fill="#F08B53" filter="url(#glow)" opacity="0"><animate attributeName="opacity" values="0;0;1;1;0;0" keyTimes="0.0000;0.0545;0.0591;0.1182;0.1255;1.0000" dur="11s" repeatCount="indefinite"/><animateMotion path="M380,356 H496" dur="11s" repeatCount="indefinite" calcMode="linear" keyPoints="0;0;1;1" keyTimes="0;0.0545;0.1182;1"/></circle>
+<circle r="7" fill="#F08B53" filter="url(#glow)" opacity="0"><animate attributeName="opacity" values="0;0;1;1;0;0" keyTimes="0.0000;0.1909;0.1955;0.2364;0.2436;1.0000" dur="11s" repeatCount="indefinite"/><animateMotion path="M656,392 H748" dur="11s" repeatCount="indefinite" calcMode="linear" keyPoints="0;0;1;1" keyTimes="0;0.1909;0.2364;1"/></circle>
+<circle r="7" fill="#F08B53" filter="url(#glow)" opacity="0"><animate attributeName="opacity" values="0;0;1;1;0;0" keyTimes="0.0000;0.3000;0.3045;0.3455;0.3527;1.0000" dur="11s" repeatCount="indefinite"/><animateMotion path="M748,458 H656" dur="11s" repeatCount="indefinite" calcMode="linear" keyPoints="0;0;1;1" keyTimes="0;0.3000;0.3455;1"/></circle>
+<circle r="7" fill="#3CC47C" filter="url(#glow)" opacity="0"><animate attributeName="opacity" values="0;0;1;1;0;0" keyTimes="0.0000;0.3545;0.3591;0.4091;0.4164;1.0000" dur="11s" repeatCount="indefinite"/><animateMotion path="M496,513 H380" dur="11s" repeatCount="indefinite" calcMode="linear" keyPoints="0;0;1;1" keyTimes="0;0.3545;0.4091;1"/></circle>
+<circle r="7" fill="#F08B53" filter="url(#glow)" opacity="0"><animate attributeName="opacity" values="0;0;1;1;0;0" keyTimes="0.0000;0.5273;0.5318;0.5909;0.5982;1.0000" dur="11s" repeatCount="indefinite"/><animateMotion path="M380,356 H496" dur="11s" repeatCount="indefinite" calcMode="linear" keyPoints="0;0;1;1" keyTimes="0;0.5273;0.5909;1"/></circle>
+<circle r="7" fill="#F08B53" filter="url(#glow)" opacity="0"><animate attributeName="opacity" values="0;0;1;1;0;0" keyTimes="0.0000;0.6636;0.6682;0.7091;0.7164;1.0000" dur="11s" repeatCount="indefinite"/><animateMotion path="M656,392 H748" dur="11s" repeatCount="indefinite" calcMode="linear" keyPoints="0;0;1;1" keyTimes="0;0.6636;0.7091;1"/></circle>
+<circle r="7" fill="#F08B53" filter="url(#glow)" opacity="0"><animate attributeName="opacity" values="0;0;1;1;0;0" keyTimes="0.0000;0.7727;0.7773;0.8182;0.8255;1.0000" dur="11s" repeatCount="indefinite"/><animateMotion path="M748,458 H656" dur="11s" repeatCount="indefinite" calcMode="linear" keyPoints="0;0;1;1" keyTimes="0;0.7727;0.8182;1"/></circle>
+<circle r="7" fill="#E14817" filter="url(#glow)" opacity="0"><animate attributeName="opacity" values="0;0;1;1;0;0" keyTimes="0.0000;0.8273;0.8318;0.8818;0.8891;1.0000" dur="11s" repeatCount="indefinite"/><animateMotion path="M496,513 H380" dur="11s" repeatCount="indefinite" calcMode="linear" keyPoints="0;0;1;1" keyTimes="0;0.8273;0.8818;1"/></circle>
+<text x="64" y="604" class="mono" font-size="13" fill="#87888A" >Adapts to your systems with simple YAML files · Self-hosted with Docker</text>
+<text x="1136" y="604" class="mono" font-size="13" fill="#F08B53" text-anchor="end">netlicensing.io/wiki/gateway</text>
+<rect x="0" y="636" width="1200" height="4" fill="#E14817"><animate attributeName="width" dur="11s" repeatCount="indefinite" values="0;1200"/></rect>
+</g><rect x=".5" y=".5" width="1199" height="639" rx="18" fill="none" stroke="#F8EDE5" stroke-opacity=".12"/></svg>

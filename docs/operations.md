@@ -141,7 +141,7 @@ a mapping, `docker restart gateway` is enough. To see which value a container ha
 for a secret:
 
 ```bash
-docker exec gateway printenv FASTSPRING_ACCEPT_TEST_EVENTS
+docker exec gateway printenv NETLICENSING_BASE_URL
 ```
 
 The value of an environment variable is taken as it is: `${`, `#{` and backslashes have no special meaning, so a
@@ -205,7 +205,8 @@ The history starts empty. When a refund arrives for a purchase the Gateway does 
 NetLicensing once and takes them over, including what was refunded before. This has limits:
 
 - **A subscription changed in the middle of a period.** The Gateway does not know which periods 3.0 has licensed. If
-  FastSpring charges for such a change right after the upgrade, that charge can get licenses it should not have.
+  FastSpring charges for such a change right after the upgrade without marking it as a plan change, that charge can get
+  licenses it should not have.
   Compare such customers in NetLicensing.
 - **`owner of the license is not certain`.** The Gateway found licenses but cannot tell whether they belong to this
   purchase, so it leaves them alone. That happens if both `A` and `A-1` exist, or if several sources use the same

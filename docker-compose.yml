@@ -11,36 +11,57 @@ services:
     ports:
       - "127.0.0.1:${GATEWAY_PORT:-8080}:8080"
     environment:
+      # NetLicensing
       NETLICENSING_BASE_URL: http://netlicensing:8080/core/v2/rest
       NETLICENSING_API_KEY: local-api-key
+      # FastSpring
       FASTSPRING_WEBHOOK_SECRET: local-webhook-secret
       FASTSPRING_PRODUCT_NUMBER: P001
       FASTSPRING_PRODUCTS: cloud-storage=E001,pro-monthly=E002
       FASTSPRING_IGNORED_PRODUCTS: ""
       FASTSPRING_ACCEPT_TEST_EVENTS: "false"
+      # Shopify
+      SHOPIFY_WEBHOOK_SECRET: local-shopify-secret
+      SHOPIFY_PRODUCT_NUMBER: P001
+      SHOPIFY_PRODUCTS: cloud-storage=E001,pro-monthly=E002
+      SHOPIFY_IGNORED_PRODUCTS: ""
+      SHOPIFY_ACCEPT_TEST_EVENTS: "false"
+      # WooCommerce
+      WOOCOMMERCE_WEBHOOK_SECRET: local-woocommerce-secret
+      WOOCOMMERCE_PRODUCT_NUMBER: P001
+      WOOCOMMERCE_PRODUCTS: cloud-storage=E001,pro-monthly=E002
+      WOOCOMMERCE_IGNORED_PRODUCTS: ""
+      # Chargebee
+      CHARGEBEE_WEBHOOK_AUTH: Basic bG9jYWw6bG9jYWwtcGFzc3dvcmQ=
+      CHARGEBEE_PRODUCT_NUMBER: P001
+      CHARGEBEE_PRODUCTS: cloud-storage=E001,pro-monthly=E002
+      CHARGEBEE_IGNORED_PRODUCTS: ""
+      # Example
       EXAMPLE_TOKEN: local-example-token
       EXAMPLE_PRODUCT_NUMBER: P001
       EXAMPLE_PRODUCTS: pro=E001
+      # Shop
       SHOP_SECRET: local-shop-secret
       SHOP_PRODUCT_NUMBER: P001
       SHOP_PRODUCTS: pro=E001
       SHOP_IGNORED_PRODUCTS: ""
+      # Billing
       BILLING_SECRET: local-billing-secret
       BILLING_PRODUCT_NUMBER: P001
       BILLING_PRODUCTS: pro-monthly=E002
       BILLING_IGNORED_PRODUCTS: ""
     volumes:
-      - gateway-data:/data
+      - netlicensing-gateway-data:/data
     depends_on:
       - netlicensing
 
   # Fake NetLicensing: nothing exists yet, every create succeeds.
   netlicensing:
-    image: wiremock/wiremock:3.13.1
+    image: wiremock/wiremock:3x
     ports:
       - "127.0.0.1:${FAKE_PORT:-8089}:8080"
     volumes:
       - ./local/wiremock:/home/wiremock:ro
 
 volumes:
-  gateway-data:
+  netlicensing-gateway-data:

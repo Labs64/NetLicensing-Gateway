@@ -37,15 +37,20 @@ on:
           when: >-
             has(item.subscription) && item.subscription.state != "trial" && has(item.subscription.sequence)
 
-  # Renewal: only a billing period that no other order has paid for. Known limit: a charge in the middle of a period
-  # looks like a renewal here. The first of the two to arrive takes the period, and one that arrives before the first
+  # Renewal: only a billing period that no other order has paid for. A charge for a plan change is left out. Known
+  # limit: any other charge in the middle of a period looks like a renewal here. The first of the two to arrive takes the period, and one that arrives before the first
   # order is licensed as well as that order.
   subscription.charge.completed:
     - claim:
         key: event.data.subscription.id + "#" + string(event.data.sequence)
         by: event.data.order.id
         as: mine
-      when: event.data.status == "successful"
+      when: >-
+        event.data.status == "successful"
+        && !(has(event.data.order.isScsProratedOrder) && event.data.order.isScsProratedOrder)
+        && !event.data.order.items.exists(i,
+        (has(i.proratedItemProratedCharge) && double(i.proratedItemProratedCharge) != 0.0)
+        || (has(i.proratedItemCreditAmount) && double(i.proratedItemCreditAmount) != 0.0))
     # the order lines of this subscription and of its add-ons
     - forEach: >-
         event.data.order.items.exists(i, (has(i.subscription) && (type(i.subscription) == type("") ? i.subscription : i.subscription.id)
@@ -54,7 +59,8 @@ on:
         ? event.data.order.items.filter(i, (has(i.subscription) && (type(i.subscription) == type("") ? i.subscription : i.subscription.id)
         == event.data.subscription.id) || (has(i.parentSubscription) && (type(i.parentSubscription) == type("")
         ? i.parentSubscription : i.parentSubscription.id) == event.data.subscription.id))
-        : [{"product": event.data.subscription.product}]
+        : [{"product": type(event.data.subscription.product) == type("") ? event.data.subscription.product
+        : event.data.subscription.product.product}]
       as: item
       when: mine
       do:
@@ -64,7 +70,8 @@ on:
             product: item.product
             quantity: 'has(item.quantity) ? item.quantity : event.data.subscription.quantity'
 
-  # Refund: deactivate as many units as were returned.
+  # Refund: an item that is refunded in full. A partial refund is an amount of money and names no units, and the refund
+  # of a plan change does not end the subscription.
   return.created:
     - forEach: event.data.items
       as: item
@@ -72,8 +79,12 @@ on:
         - license.deactivate:
             number: event.data.original.id + "-" + item.product
             product: item.product
-            units: item.quantity
+            units: all
             reason: event.data["return"]
+          when: >-
+            item.refundType == "Full Refund"
+            && !(has(event.data.refundSourceComponent)
+            && event.data.refundSourceComponent == "subscription_plan_change")
 
   # Chargeback names only the order: deactivate every unit of every mapped product in it.
   chargeback.created:
