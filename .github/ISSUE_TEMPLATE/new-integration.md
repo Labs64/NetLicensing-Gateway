@@ -1,34 +1,34 @@
 ---
-name: New integration
-about: New e-Commerce integration
-title: Enable ECOMM_NAME integration
+name: New system
+about: Connect another system to NetLicensing
+title: Add SYSTEM_NAME
 labels: 'enhancement'
 assignees: ''
 ---
 
-### Use Case:
+### System and use case
 
-Frontend e-commerce systems offer an excellent customer experience by providing _Subscription Management, Payment Options, Billing & Accounting, Analytics, Security & Compliance_.
-ISV will be able to use NetLicensing Gateway integration with the chosen frontend e-commerce system to allow customers to acquire licenses for their products. After license(-s) acquisition, necessary assets will be created and assigned to the customer within [NetLicensing](https://netlicensing.io) system during the fulfilment process.
+Does it send events to the Gateway (IN), hear about license changes (OUT), or both?
 
-### Typical integration tasks:
+### IN: how it calls us
 
-- NetLicensing creates and delivers Customer number to be used as an identifier during the shopping process
-- E-Commerce system triggers configured NetLicensing Gateway endpoint during the fulfilment process
-- NetLicensing creates and assigns Licenses to the current Customer
+- Documentation link:
+- Signature or secret header:
+- Payload format (JSON or form):
 
-### References:
+| Event | What should happen in NetLicensing |
+|---|---|
+| purchase | |
+| renewal | |
+| refund | |
 
-- Typical e-commerce integration flow: https://github.com/Labs64/NetLicensing-Gateway#license-acquisition-flow
-- NetLicening RESTful API: https://netlicensing.io/wiki/restful-api
-- NetLicensing test account: `demo:demo` or your own
-- **E-commerce integration documentation:**
-  - _ECOMM_DOC_URL_
+### OUT: what it should hear
 
----
+- Documentation link:
+- Sign-in (secret header, signature, OAuth):
+- License created, license deactivated, problems:
+- What the message has to look like:
 
-### Support
+### Sample payloads
 
-Feel free to contact us for support via:
-- Email: netlicensing@labs64.com
-- NetLicensing Community Support: https://github.com/Labs64/NetLicensing-Community
+Replace all buyer data and secrets with made-up values.

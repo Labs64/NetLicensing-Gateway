@@ -1,0 +1,423 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "NetLicensing Gateway source mapping",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "source": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]*$"
+    },
+    "verify": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "const": "hmac-sha256"
+            },
+            "header": {
+              "type": "string"
+            },
+            "encoding": {
+              "enum": [
+                "base64",
+                "hex"
+              ]
+            }
+          },
+          "required": [
+            "type",
+            "header",
+            "encoding"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "const": "token"
+            },
+            "header": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "header"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "const": "standard-webhooks"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        }
+      ]
+    },
+    "input": {
+      "enum": [
+        "json",
+        "form"
+      ]
+    },
+    "events": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "each": {
+          "type": "string",
+          "minLength": 1,
+          "description": "A CEL expression"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "A CEL expression"
+        },
+        "type": {
+          "type": "string",
+          "minLength": 1,
+          "description": "A CEL expression"
+        },
+        "skip": {
+          "type": "string",
+          "minLength": 1,
+          "description": "A CEL expression"
+        }
+      },
+      "required": [
+        "id",
+        "type"
+      ]
+    },
+    "ack": {
+      "enum": [
+        "all-or-nothing",
+        "processed-ids"
+      ],
+      "deprecated": true,
+      "description": "Has no effect since 3.1"
+    },
+    "on": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/steps"
+      }
+    }
+  },
+  "required": [
+    "source",
+    "verify",
+    "events",
+    "on"
+  ],
+  "$defs": {
+    "steps": {
+      "type": "array",
+      "items": {
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "claim": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "key": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "A CEL expression"
+                  },
+                  "by": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "A CEL expression"
+                  },
+                  "as": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "key",
+                  "by",
+                  "as"
+                ]
+              },
+              "when": {
+                "type": "string",
+                "minLength": 1,
+                "description": "A CEL expression"
+              }
+            },
+            "required": [
+              "claim"
+            ]
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "licensee.ensure": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "number": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "A CEL expression"
+                  },
+                  "alias": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "A CEL expression"
+                  },
+                  "properties": {
+                    "type": "object",
+                    "additionalProperties": {
+                      "type": "string",
+                      "minLength": 1,
+                      "description": "A CEL expression"
+                    }
+                  }
+                },
+                "required": [
+                  "number"
+                ]
+              },
+              "when": {
+                "type": "string",
+                "minLength": 1,
+                "description": "A CEL expression"
+              }
+            },
+            "required": [
+              "licensee.ensure"
+            ]
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "licensee.setProperty": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "number": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "A CEL expression"
+                  },
+                  "name": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "A CEL expression"
+                  },
+                  "value": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "A CEL expression"
+                  }
+                },
+                "required": [
+                  "number",
+                  "name",
+                  "value"
+                ]
+              },
+              "when": {
+                "type": "string",
+                "minLength": 1,
+                "description": "A CEL expression"
+              }
+            },
+            "required": [
+              "licensee.setProperty"
+            ]
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "licensee.link": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "number": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "A CEL expression"
+                  },
+                  "system": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "A CEL expression"
+                  },
+                  "id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "A CEL expression"
+                  }
+                },
+                "required": [
+                  "number",
+                  "system",
+                  "id"
+                ]
+              },
+              "when": {
+                "type": "string",
+                "minLength": 1,
+                "description": "A CEL expression"
+              }
+            },
+            "required": [
+              "licensee.link"
+            ]
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "license.create": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "licensee": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "A CEL expression"
+                  },
+                  "number": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "A CEL expression"
+                  },
+                  "product": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "A CEL expression"
+                  },
+                  "quantity": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "A CEL expression"
+                  },
+                  "properties": {
+                    "type": "object",
+                    "additionalProperties": {
+                      "type": "string",
+                      "minLength": 1,
+                      "description": "A CEL expression"
+                    }
+                  }
+                },
+                "required": [
+                  "licensee",
+                  "number",
+                  "product"
+                ]
+              },
+              "when": {
+                "type": "string",
+                "minLength": 1,
+                "description": "A CEL expression"
+              }
+            },
+            "required": [
+              "license.create"
+            ]
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "license.deactivate": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "number": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "A CEL expression"
+                  },
+                  "product": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "A CEL expression"
+                  },
+                  "units": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "A CEL expression"
+                  },
+                  "reason": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "A CEL expression"
+                  },
+                  "onMissing": {
+                    "enum": [
+                      "fail",
+                      "skip"
+                    ]
+                  }
+                },
+                "required": [
+                  "number"
+                ]
+              },
+              "when": {
+                "type": "string",
+                "minLength": 1,
+                "description": "A CEL expression"
+              }
+            },
+            "required": [
+              "license.deactivate"
+            ]
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "forEach": {
+                "type": "string",
+                "minLength": 1,
+                "description": "A CEL expression"
+              },
+              "as": {
+                "type": "string"
+              },
+              "do": {
+                "$ref": "#/$defs/steps"
+              },
+              "requireMatch": {
+                "type": "boolean"
+              },
+              "when": {
+                "type": "string",
+                "minLength": 1,
+                "description": "A CEL expression"
+              }
+            },
+            "required": [
+              "forEach",
+              "as",
+              "do"
+            ]
+          }
+        ]
+      }
+    }
+  }
+}

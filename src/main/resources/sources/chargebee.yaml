@@ -1,0 +1,51 @@
+# Chargebee webhooks: the events "payment_succeeded" and "payment_refunded". Chargebee does not sign: protect the
+# webhook with basic authentication. The secret is then the whole Authorization header, "Basic " followed by
+# base64 of user:password. A product is matched by the id of its item price (or plan, addon).
+source: chargebee
+verify: { type: token, header: Authorization }
+events:
+  id: event.id
+  type: event.event_type
+on:
+
+  # First payment and renewal alike: each paid invoice creates its licenses, one number per invoice line, as an invoice
+  # can hold the same product twice. A metered line counts usage, not licenses. Known limit: an invoice for a change in
+  # the middle of a term creates licenses too.
+  payment_succeeded:
+    - licensee.ensure:
+        number: event.content.invoice.customer_id
+        # the customer of the event is not always the one the invoice belongs to
+        alias: >-
+          has(event.content.customer) && has(event.content.customer.email)
+          && event.content.customer.id == event.content.invoice.customer_id ? event.content.customer.email : ""
+      when: has(event.content.invoice) && event.content.invoice.status == "paid"
+    - forEach: >-
+        has(event.content.invoice) && event.content.invoice.status == "paid"
+        ? event.content.invoice.line_items.filter(i,
+        i.entity_type in ["plan_item_price", "addon_item_price", "charge_item_price", "plan", "addon"]
+        && !(has(i.metered) && i.metered) && !(has(i.quantity) && i.quantity < 1))
+        : []
+      as: item
+      do:
+        - license.create:
+            licensee: event.content.invoice.customer_id
+            number: '"cb-" + event.content.invoice.id + "-" + item.id'
+            product: item.entity_id
+            quantity: 'has(item.quantity) ? item.quantity : 1'
+
+  # A credit note that covers the whole invoice and is used up. A smaller one changes nothing.
+  payment_refunded:
+    - forEach: >-
+        has(event.content.invoice) && has(event.content.credit_note) && event.content.credit_note.status == "refunded"
+        && event.content.credit_note.total >= event.content.invoice.total
+        ? event.content.invoice.line_items.filter(i,
+        i.entity_type in ["plan_item_price", "addon_item_price", "charge_item_price", "plan", "addon"]
+        && !(has(i.metered) && i.metered) && !(has(i.quantity) && i.quantity < 1))
+        : []
+      as: item
+      do:
+        - license.deactivate:
+            number: '"cb-" + event.content.invoice.id + "-" + item.id'
+            product: item.entity_id
+            units: all
+            reason: event.content.credit_note.id

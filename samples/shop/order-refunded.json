@@ -1,0 +1,6 @@
+{
+  "id": "evt-2",
+  "type": "order.refunded",
+  "order": { "id": "ord-1", "items": [{ "product": "pro", "quantity": 1 }] },
+  "refund": { "id": "ref-1" }
+}

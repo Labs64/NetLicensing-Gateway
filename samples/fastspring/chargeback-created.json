@@ -1,0 +1,16 @@
+{
+  "events": [
+    {
+      "id": "evt-chargeback-1",
+      "type": "chargeback.created",
+      "live": true,
+      "processed": false,
+      "created": 1700000000000,
+      "data": {
+        "id": "ord-1",
+        "order": "ord-1",
+        "status": "NEW"
+      }
+    }
+  ]
+}

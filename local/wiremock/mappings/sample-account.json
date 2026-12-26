@@ -1,0 +1,56 @@
+{
+  "mappings": [
+    {
+      "priority": 1,
+      "scenarioName": "sample-account",
+      "request": {
+        "method": "POST",
+        "urlPath": "/core/v2/rest/licensee",
+        "bodyPatterns": [
+          {
+            "contains": "number=acc-1"
+          }
+        ]
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "Content-Type": "application/xml"
+        },
+        "body": "<netlicensing xmlns=\"http://netlicensing.labs64.com/schema/context\"><infos/><items><item type=\"Licensee\"><property name=\"number\">acc-1</property><property name=\"active\">true</property><property name=\"productNumber\">P001</property></item></items></netlicensing>"
+      },
+      "newScenarioState": "created"
+    },
+    {
+      "priority": 1,
+      "scenarioName": "sample-account",
+      "request": {
+        "method": "GET",
+        "urlPath": "/core/v2/rest/licensee/acc-1"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "Content-Type": "application/xml"
+        },
+        "body": "<netlicensing xmlns=\"http://netlicensing.labs64.com/schema/context\"><infos/><items><item type=\"Licensee\"><property name=\"number\">acc-1</property><property name=\"active\">true</property><property name=\"productNumber\">P001</property></item></items></netlicensing>"
+      },
+      "requiredScenarioState": "created"
+    },
+    {
+      "priority": 1,
+      "scenarioName": "sample-account",
+      "request": {
+        "method": "POST",
+        "urlPath": "/core/v2/rest/licensee/acc-1"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "Content-Type": "application/xml"
+        },
+        "body": "<netlicensing xmlns=\"http://netlicensing.labs64.com/schema/context\"><infos/><items><item type=\"Licensee\"><property name=\"number\">acc-1</property><property name=\"active\">true</property><property name=\"productNumber\">P001</property></item></items></netlicensing>"
+      }
+    }
+  ]
+}

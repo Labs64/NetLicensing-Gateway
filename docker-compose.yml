@@ -1,19 +1,67 @@
-version: "3"
+# Local sandbox: the gateway next to a fake NetLicensing API, for trying and testing on your machine.
+# The secrets here are public dummies, so none of them can be overridden. To run against a real
+# NetLicensing account, use "docker run" with your own settings (see README).
+# The volume keeps what was bought when the containers are replaced; "docker compose down -v" deletes it.
 services:
-  netlicensing-gateway:
-    image: "labs64/netlicensing-gateway"
+  gateway:
+    build: .
+    image: ${GATEWAY_IMAGE:-netlicensing-gateway:local}
+    # what is cut off is done again after the next start; this only avoids that
+    stop_grace_period: 90s
     ports:
-      - "8080:8080"
-      - "8082:8082"
-      - "9092:9092"
-  ngrok:
-    image: "wernight/ngrok"
-    ports:
-      - "4040:4040"
-    command:
-      - /bin/sh
-      - -c
-      - |
-        ngrok http netlicensing-gateway:8080
+      - "127.0.0.1:${GATEWAY_PORT:-8080}:8080"
+    environment:
+      # NetLicensing
+      NETLICENSING_BASE_URL: http://netlicensing:8080/core/v2/rest
+      NETLICENSING_API_KEY: local-api-key
+      # FastSpring
+      FASTSPRING_WEBHOOK_SECRET: local-webhook-secret
+      FASTSPRING_PRODUCT_NUMBER: P001
+      FASTSPRING_PRODUCTS: cloud-storage=E001,pro-monthly=E002
+      FASTSPRING_IGNORED_PRODUCTS: ""
+      FASTSPRING_ACCEPT_TEST_EVENTS: "false"
+      # Shopify
+      SHOPIFY_WEBHOOK_SECRET: local-shopify-secret
+      SHOPIFY_PRODUCT_NUMBER: P001
+      SHOPIFY_PRODUCTS: cloud-storage=E001,pro-monthly=E002
+      SHOPIFY_IGNORED_PRODUCTS: ""
+      SHOPIFY_ACCEPT_TEST_EVENTS: "false"
+      # WooCommerce
+      WOOCOMMERCE_WEBHOOK_SECRET: local-woocommerce-secret
+      WOOCOMMERCE_PRODUCT_NUMBER: P001
+      WOOCOMMERCE_PRODUCTS: cloud-storage=E001,pro-monthly=E002
+      WOOCOMMERCE_IGNORED_PRODUCTS: ""
+      # Chargebee
+      CHARGEBEE_WEBHOOK_AUTH: Basic bG9jYWw6bG9jYWwtcGFzc3dvcmQ=
+      CHARGEBEE_PRODUCT_NUMBER: P001
+      CHARGEBEE_PRODUCTS: cloud-storage=E001,pro-monthly=E002
+      CHARGEBEE_IGNORED_PRODUCTS: ""
+      # Example
+      EXAMPLE_TOKEN: local-example-token
+      EXAMPLE_PRODUCT_NUMBER: P001
+      EXAMPLE_PRODUCTS: pro=E001
+      # Shop
+      SHOP_SECRET: local-shop-secret
+      SHOP_PRODUCT_NUMBER: P001
+      SHOP_PRODUCTS: pro=E001
+      SHOP_IGNORED_PRODUCTS: ""
+      # Billing
+      BILLING_SECRET: local-billing-secret
+      BILLING_PRODUCT_NUMBER: P001
+      BILLING_PRODUCTS: pro-monthly=E002
+      BILLING_IGNORED_PRODUCTS: ""
+    volumes:
+      - netlicensing-gateway-data:/data
     depends_on:
-      - netlicensing-gateway
+      - netlicensing
+
+  # Fake NetLicensing: nothing exists yet, every create succeeds.
+  netlicensing:
+    image: wiremock/wiremock:3x
+    ports:
+      - "127.0.0.1:${FAKE_PORT:-8089}:8080"
+    volumes:
+      - ./local/wiremock:/home/wiremock:ro
+
+volumes:
+  netlicensing-gateway-data:

@@ -1,0 +1,7 @@
+source: test-single
+verify: { type: token, header: X-Token }
+input: form
+events: { id: event.id, type: event.type }
+on:
+  buy:
+    - license.create: { licensee: event.acc, number: event.order, product: event.p }

@@ -24,5 +24,13 @@ hs_err_pid*
 
 target
 
+# built-in database
+*.mv.db
+*.trace.db
+
+# settings with secrets
+*.env
+
 # OS X
 .DS_Store
+.superpowers

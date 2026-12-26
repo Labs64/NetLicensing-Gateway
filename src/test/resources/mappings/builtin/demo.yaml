@@ -1,0 +1,4 @@
+source: demo
+verify: { type: token, header: X-Builtin }
+events: { id: event.id, type: event.type }
+on: {}

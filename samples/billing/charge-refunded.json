@@ -1,0 +1,6 @@
+{
+  "id": "evt-2",
+  "type": "charge.refunded",
+  "charge": { "id": "ch-1", "items": [{ "product": "pro-monthly", "quantity": 1 }] },
+  "refund": { "id": "ref-1" }
+}

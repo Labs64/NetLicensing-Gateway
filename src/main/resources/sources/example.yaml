@@ -1,0 +1,22 @@
+# The smallest useful source: a form post with a shared token. Copy it to add a source of your own.
+source: example
+verify: { type: token, header: X-Gateway-Token }
+input: form
+events:
+  # different for every purchase, and for every refund: one with a known id is taken for a repetition
+  id: event.event + "-" + event.order_id + "-" + event.product
+  type: event.event
+on:
+  purchase:
+    - licensee.ensure: { number: event.customer_id }
+    - license.create:
+        licensee: event.customer_id
+        number: event.order_id + "-" + event.product
+        product: event.product
+        quantity: 'has(event.quantity) ? event.quantity : "1"'
+  refund:
+    - license.deactivate:
+        number: event.order_id + "-" + event.product
+        product: event.product
+        units: all
+        reason: event.order_id

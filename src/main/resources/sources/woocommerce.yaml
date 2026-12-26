@@ -1,0 +1,40 @@
+# WooCommerce webhooks: one webhook with the topic "Order updated" and a secret of your choice. A product is matched by
+# its SKU. Customers need an account: switch guest checkout off for licensed products.
+source: woocommerce
+verify: { type: hmac-sha256, header: X-WC-Webhook-Signature, encoding: base64 }
+events:
+  # an order is one event per status it reaches
+  id: string(event.id) + "-" + event.status
+  type: >-
+    event.status == "completed" ? "order.completed"
+    : (event.status == "refunded" || event.status == "cancelled" && has(event.date_completed)
+        ? "order.refunded" : "other")
+on:
+
+  order.completed:
+    - licensee.ensure:
+        # a guest has the id 0: reading the field that does not exist fails the event, so that it is reported
+        number: '"woo-" + string(event.customer_id != 0 ? event.customer_id : event.customer_account)'
+        alias: 'has(event.billing.email) ? event.billing.email : ""'
+    - forEach: event.line_items
+      as: item
+      do:
+        - license.create:
+            licensee: '"woo-" + string(event.customer_id)'
+            number: '"woo-" + string(event.id) + "-" + string(item.id)'
+            product: item.sku
+            quantity: item.quantity
+          when: has(item.sku) && item.sku != ""
+
+  # The whole order. A partial refund names no items and leaves the status "completed": it changes nothing.
+  # An order cancelled before it was completed can still be paid, so it is ignored. The SKU is that of the product today,
+  # and may be gone: the license number alone names what to deactivate.
+  order.refunded:
+    - forEach: event.line_items
+      as: item
+      do:
+        - license.deactivate:
+            number: '"woo-" + string(event.id) + "-" + string(item.id)'
+            units: all
+            reason: event.status
+            onMissing: skip

@@ -1,0 +1,53 @@
+# Generic shop: send signed JSON in this format, directly or through a tool such as n8n.
+# The format is described in docs/mapping-format.md. A second shop is a copy with another source name.
+source: shop
+verify: { type: standard-webhooks }
+events:
+  id: event.id
+  type: event.type
+on:
+
+  order.paid:
+    - licensee.ensure:
+        number: event.customer.id
+        # "" + makes an e-mail address of another type fail the event instead of being left out
+        alias: 'has(event.customer.email) ? "" + event.customer.email : ""'
+      # Fails the whole event if there are no items, also when the list held only nulls: somebody paid, so this is a
+      # mistake of the sender and not a purchase of nothing.
+      when: event.order.items[0] != null
+    - forEach: 'has(event.customer.links) ? event.customer.links : []'
+      as: link
+      do:
+        - licensee.link: { number: event.customer.id, system: link.system, id: link.id }
+    - forEach: event.order.items
+      as: item
+      do:
+        - license.create:
+            licensee: event.customer.id
+            number: event.order.id + "-" + item.product
+            product: item.product
+            quantity: item.quantity
+
+  order.refunded:
+    # The listed items. Reading the first one fails the event if the list is empty, also when it held only nulls:
+    # that is a mistake of the sender, and must not count as "none listed" below.
+    - forEach: event.order.items
+      as: item
+      when: has(event.order.items) && event.order.items[0] != null
+      do:
+        - license.deactivate:
+            number: event.order.id + "-" + item.product
+            product: item.product
+            units: item.quantity
+            reason: event.refund.id
+    # none listed: every unit of every mapped product of the order
+    - forEach: config.productIds
+      as: p
+      requireMatch: true
+      when: '!has(event.order.items)'
+      do:
+        - license.deactivate:
+            number: event.order.id + "-" + p
+            product: p
+            units: all
+            reason: event.refund.id

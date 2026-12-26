@@ -1,0 +1,100 @@
+# FastSpring webhooks. Turn "webhook expansion" ON in FastSpring: account, order and subscription must be objects.
+source: fastspring
+verify: { type: hmac-sha256, header: X-FS-Signature, encoding: base64 }
+input: json
+events:
+  each: body.events
+  id: event.id
+  type: event.type
+  skip: "!event.live && !config.acceptTestEvents"
+on:
+
+  # First purchase: the FastSpring account is the licensee, one license per unit bought.
+  order.completed:
+    - licensee.ensure:
+        number: event.data.account.id
+        alias: >-
+          has(event.data.account.contact) && has(event.data.account.contact.email)
+          ? event.data.account.contact.email
+          : (has(event.data.customer) && has(event.data.customer.email) ? event.data.customer.email : "")
+    - forEach: event.data.items
+      as: item
+      do:
+        - license.create:
+            licensee: event.data.account.id
+            number: event.data.id + "-" + item.product
+            product: item.product
+            quantity: item.quantity
+          # no license yet for a trial, nor for an add-on of a subscription that starts with a trial
+          when: >-
+            !(has(item.subscription) && item.subscription.state == "trial")
+            && !(has(item.parentSubscription) && (type(item.parentSubscription) == type("")
+            ? event.data.items.exists(i, has(i.subscription) && i.subscription.state == "trial"
+            && i.subscription.id == item.parentSubscription)
+            : has(item.parentSubscription.state) && item.parentSubscription.state == "trial"))
+        # the billing period this order pays for; a trial leaves it free
+        - claim: { key: 'item.subscription.id + "#" + string(item.subscription.sequence)', by: event.data.id, as: mine }
+          when: >-
+            has(item.subscription) && item.subscription.state != "trial" && has(item.subscription.sequence)
+
+  # Renewal: only a billing period that no other order has paid for. A charge for a plan change is left out. Known
+  # limit: any other charge in the middle of a period looks like a renewal here. The first of the two to arrive takes the period, and one that arrives before the first
+  # order is licensed as well as that order.
+  subscription.charge.completed:
+    - claim:
+        key: event.data.subscription.id + "#" + string(event.data.sequence)
+        by: event.data.order.id
+        as: mine
+      when: >-
+        event.data.status == "successful"
+        && !(has(event.data.order.isScsProratedOrder) && event.data.order.isScsProratedOrder)
+        && !event.data.order.items.exists(i,
+        (has(i.proratedItemProratedCharge) && double(i.proratedItemProratedCharge) != 0.0)
+        || (has(i.proratedItemCreditAmount) && double(i.proratedItemCreditAmount) != 0.0))
+    # the order lines of this subscription and of its add-ons
+    - forEach: >-
+        event.data.order.items.exists(i, (has(i.subscription) && (type(i.subscription) == type("") ? i.subscription : i.subscription.id)
+        == event.data.subscription.id) || (has(i.parentSubscription) && (type(i.parentSubscription) == type("")
+        ? i.parentSubscription : i.parentSubscription.id) == event.data.subscription.id))
+        ? event.data.order.items.filter(i, (has(i.subscription) && (type(i.subscription) == type("") ? i.subscription : i.subscription.id)
+        == event.data.subscription.id) || (has(i.parentSubscription) && (type(i.parentSubscription) == type("")
+        ? i.parentSubscription : i.parentSubscription.id) == event.data.subscription.id))
+        : [{"product": type(event.data.subscription.product) == type("") ? event.data.subscription.product
+        : event.data.subscription.product.product}]
+      as: item
+      when: mine
+      do:
+        - license.create:
+            licensee: event.data.account.id
+            number: event.data.order.id + "-" + item.product
+            product: item.product
+            quantity: 'has(item.quantity) ? item.quantity : event.data.subscription.quantity'
+
+  # Refund: an item that is refunded in full. A partial refund is an amount of money and names no units, and the refund
+  # of a plan change does not end the subscription.
+  return.created:
+    - forEach: event.data.items
+      as: item
+      do:
+        - license.deactivate:
+            number: event.data.original.id + "-" + item.product
+            product: item.product
+            units: all
+            reason: event.data["return"]
+          when: >-
+            item.refundType == "Full Refund"
+            && !(has(event.data.refundSourceComponent)
+            && event.data.refundSourceComponent == "subscription_plan_change")
+
+  # Chargeback names only the order: deactivate every unit of every mapped product in it.
+  chargeback.created:
+    - forEach: config.productIds
+      as: p
+      requireMatch: true
+      do:
+        - license.deactivate:
+            number: event.data.order + "-" + p
+            product: p
+            units: all
+            reason: event.data.order
+            onMissing: skip

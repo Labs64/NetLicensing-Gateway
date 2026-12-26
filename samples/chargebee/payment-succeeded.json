@@ -1,0 +1,16 @@
+{
+  "id": "ev_1001",
+  "object": "event",
+  "api_version": "v2",
+  "event_type": "payment_succeeded",
+  "content": {
+    "customer": { "id": "cbdemo_jane", "email": "jane@example.com" },
+    "invoice": {
+      "id": "1001", "status": "paid", "total": 3000, "customer_id": "cbdemo_jane", "subscription_id": "sub-1",
+      "line_items": [
+        { "entity_type": "plan_item_price", "entity_id": "pro-monthly", "id": "li_1", "amount": 2400, "quantity": 2 },
+        { "entity_type": "addon_item_price", "entity_id": "cloud-storage", "id": "li_2", "amount": 600, "quantity": 1 }
+      ]
+    }
+  }
+}

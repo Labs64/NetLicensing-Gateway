@@ -1,0 +1,37 @@
+{
+  "events": [
+    {
+      "id": "evt-order-1",
+      "type": "order.completed",
+      "live": true,
+      "processed": false,
+      "created": 1700000000000,
+      "data": {
+        "id": "ord-1",
+        "order": "ord-1",
+        "reference": "EXAMPLE-0001",
+        "account": {
+          "id": "acc-1",
+          "contact": {
+            "email": "jane@example.com"
+          }
+        },
+        "items": [
+          {
+            "product": "cloud-storage",
+            "quantity": 3
+          },
+          {
+            "product": "pro-monthly",
+            "quantity": 2,
+            "subscription": {
+              "id": "sub-1",
+              "state": "active",
+              "sequence": 1
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

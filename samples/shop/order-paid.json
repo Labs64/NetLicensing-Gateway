@@ -1,0 +1,6 @@
+{
+  "id": "evt-1",
+  "type": "order.paid",
+  "customer": { "id": "acc-1", "email": "jane@example.com", "links": [{ "system": "mycrm", "id": "crm-77" }] },
+  "order": { "id": "ord-1", "items": [{ "product": "pro", "quantity": 3 }] }
+}

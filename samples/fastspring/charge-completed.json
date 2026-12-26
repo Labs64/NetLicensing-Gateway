@@ -1,0 +1,38 @@
+{
+  "events": [
+    {
+      "id": "evt-charge-2",
+      "type": "subscription.charge.completed",
+      "live": true,
+      "processed": false,
+      "created": 1700000000000,
+      "data": {
+        "order": {
+          "id": "ord-2",
+          "order": "ord-2",
+          "items": [
+            {
+              "product": "pro-monthly",
+              "quantity": 2,
+              "subscription": "sub-1"
+            }
+          ]
+        },
+        "account": {
+          "id": "acc-1",
+          "contact": {
+            "email": "jane@example.com"
+          }
+        },
+        "status": "successful",
+        "sequence": 2,
+        "subscription": {
+          "id": "sub-1",
+          "product": "pro-monthly",
+          "quantity": 2,
+          "state": "active"
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,32 @@
+{
+  "events": [
+    {
+      "id": "evt-return-1",
+      "type": "return.created",
+      "live": true,
+      "processed": false,
+      "created": 1700000000000,
+      "data": {
+        "return": "ret-1",
+        "refundSourceComponent": "refund",
+        "original": {
+          "id": "ord-1",
+          "order": "ord-1"
+        },
+        "account": {
+          "id": "acc-1",
+          "contact": {
+            "email": "jane@example.com"
+          }
+        },
+        "items": [
+          {
+            "product": "cloud-storage",
+            "quantity": 3,
+            "refundType": "Full Refund"
+          }
+        ]
+      }
+    }
+  ]
+}
